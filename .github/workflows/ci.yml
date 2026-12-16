@@ -1,0 +1,53 @@
+name: API Docker CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build image and run pytest in the Dockerfile test stage
+        run: docker build --progress=plain -t api-demo:ci .
+
+      - name: Start container and verify API responses
+        shell: bash
+        run: |
+          docker run -d --name api-ci -p 127.0.0.1:8002:8000 api-demo:ci
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 \
+            http://127.0.0.1:8002/health
+          python3 - <<'PY'
+          import json
+          from urllib.request import urlopen
+
+          for path, expected in [
+              ("/health", {"status": "OK"}),
+              ("/hello", {"message": "Hello World"}),
+              ("/add?a=10&b=20", {"result": 30}),
+          ]:
+              with urlopen("http://127.0.0.1:8002" + path, timeout=5) as response:
+                  actual = json.load(response)
+                  if response.status != 200 or actual != expected:
+                      raise SystemExit(f"{path}: HTTP {response.status}, got {actual!r}")
+                  print(f"PASS {path}")
+          PY
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs api-ci || true
+
+      - name: Remove test container
+        if: always()
+        run: docker rm -f api-ci || true
