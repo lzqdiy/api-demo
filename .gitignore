@@ -1,0 +1,11 @@
+.wheels/
+.venv/
+.pytest_cache/
+__pycache__/
+deploy/
+.env
+.env.*
+*.tar
+*.log
+*.pem
+*.key

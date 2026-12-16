@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements.txt
+!main.py
+!test_main.py
+!.wheels/
+!.wheels/*.whl
