@@ -1,19 +1,43 @@
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 
 const a = ref('')
 const b = ref('')
 const result = ref(null)
 const error = ref('')
 const loading = ref(false)
+const restoring = ref(true)
+const formula = ref('')
+const restored = ref(false)
+
+onMounted(async () => {
+  try {
+    const response = await fetch('/calculations/last', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+    if (!response.ok) throw new Error()
+    const last = await response.json()
+    if (last) {
+      a.value = String(last.a)
+      b.value = String(last.b)
+      formula.value = last.formula
+      result.value = last.result
+      restored.value = true
+    }
+  } catch {
+    error.value = '暂时无法读取上次计算，请稍后刷新。'
+  } finally {
+    restoring.value = false
+  }
+})
 
 function resetOutput() {
+  restored.value = false
+  formula.value = ''
   result.value = null
   error.value = ''
 }
 
 async function add() {
-  if (loading.value) return
+  if (loading.value || restoring.value) return
   resetOutput()
   const values = [a.value.trim(), b.value.trim()]
   if (!values.every(value => /^[+-]?\d+$/.test(value))) {
@@ -26,8 +50,26 @@ async function add() {
   }
   loading.value = true
   try {
-    const query = new URLSearchParams({ a: values[0], b: values[1] })
-    const response = await fetch('/add?' + query, { signal: AbortSignal.timeout(10000) })
+    const response = await fetch('/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ a: Number(values[0]), b: Number(values[1]) }),
+      signal: AbortSignal.timeout(10000),
+    })
+    if (response.status === 422) {
+      error.value = '结果超出可精确显示的整数范围。'
+      return
+    }
+    if (response.status === 503) {
+      const sum = Number(values[0]) + Number(values[1])
+      if (!Number.isSafeInteger(sum)) {
+        error.value = '结果超出可精确显示的整数范围。'
+        return
+      }
+      result.value = sum
+      error.value = '数据库暂时不可用。已在本地计算，本次结果未保存。'
+      return
+    }
     if (!response.ok) throw new Error()
     const data = await response.json()
     if (!Number.isSafeInteger(data.result)) {
@@ -35,6 +77,7 @@ async function add() {
       return
     }
     result.value = data.result
+    formula.value = data.formula
   } catch {
     error.value = '无法获取结果，请确认 API 服务已启动后重试。'
   } finally {
@@ -55,14 +98,15 @@ async function add() {
     </header>
     <form @submit.prevent="add" @input="resetOutput">
       <div class="inputs">
-        <label>参数 A<input v-model="a" :readonly="loading" placeholder="例如 10" autocomplete="off"></label>
+        <label>参数 A<input v-model="a" :readonly="loading || restoring" placeholder="例如 10" autocomplete="off"></label>
         <span aria-hidden="true">+</span>
-        <label>参数 B<input v-model="b" :readonly="loading" placeholder="例如 20" autocomplete="off"></label>
+        <label>参数 B<input v-model="b" :readonly="loading || restoring" placeholder="例如 20" autocomplete="off"></label>
       </div>
-      <button :disabled="loading">{{ loading ? '计算中…' : 'Add' }}</button>
+      <button :disabled="loading || restoring">{{ restoring ? '读取中…' : loading ? '计算中…' : 'Add' }}</button>
     </form>
     <div class="answer" aria-live="polite">
-      <span>计算结果</span><output>{{ result ?? '—' }}</output>
+      <div>{{ restored ? '上次计算' : '计算结果' }}<p v-if="formula">{{ formula }} =</p></div>
+      <output>{{ result ?? '—' }}</output>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </main>

@@ -11,17 +11,28 @@ test('Vue form calls the FastAPI add endpoint through Vite', async t => {
   const url = server.resolvedUrls.local[0]
   const { window } = new JSDOM(await readFile('dist/index.html', 'utf8'), { url })
   t.after(() => window.close())
-  for (const name of ['window', 'document', 'Element', 'SVGElement', 'MutationObserver']) {
+  for (const name of ['window', 'document', 'Document', 'ShadowRoot', 'Element', 'SVGElement', 'MutationObserver']) {
     globalThis[name] = window[name]
   }
   const request = globalThis.fetch
   const calls = []
-  globalThis.fetch = (path, options) => {
+  let cookie = ''
+  globalThis.fetch = async (path, options) => {
     calls.push(path)
-    return request(new URL(path, url), options)
+    const response = await request(new URL(path, url), {
+      ...options, headers: { ...options.headers, cookie },
+    })
+    const updated = response.headers.get('set-cookie')
+    if (updated) cookie = updated.split(';')[0]
+    return response
   }
   const script = document.querySelector('script[type=module]').getAttribute('src')
+  async function ready() {
+    for (let i = 0; document.querySelector('button').disabled && i < 110; i++) await wait(100)
+    assert.equal(document.querySelector('button').disabled, false)
+  }
   await import('../dist' + script)
+  await ready()
   const inputs = document.querySelectorAll('input')
   const button = document.querySelector('button')
   async function submit(a, b) {
@@ -38,5 +49,12 @@ test('Vue form calls the FastAPI add endpoint through Vite', async t => {
   assert.equal(await submit('-7', '7'), '0')
   assert.equal(await submit('abc', '2'), '—')
   assert.match(document.querySelector('[role=alert]').textContent, /整数/)
-  assert.deepEqual(calls, ['/add?a=10&b=20', '/add?a=-7&b=7'])
+  assert.ok(cookie.startsWith('calculator_id='))
+  document.body.innerHTML = '<div id="app"></div>'
+  await import('../dist' + script + '?reopen')
+  await ready()
+  assert.deepEqual([...document.querySelectorAll('input')].map(el => el.value), ['-7', '7'])
+  assert.equal(document.querySelector('output').textContent, '0')
+  assert.match(document.querySelector('.answer').textContent, /-7 \+ 7 =/)
+  assert.deepEqual(calls, ['/calculations/last', '/add', '/add', '/calculations/last'])
 })

@@ -31,7 +31,8 @@ button:hover { background: #af97ff; }
 button:active { transform: translateY(3px); box-shadow: 0 1px #242238; }
 button:disabled { cursor: wait; opacity: .7; }
 .answer { margin-top: 30px; border-radius: 14px; background: #dff6df; padding: 16px 20px; justify-content: space-between; font-weight: 600; }
-.answer span { flex: none; }
+.answer div { min-width: 0; overflow-wrap: anywhere; }
+.answer p { color: #356345; font-variant-numeric: tabular-nums; }
 output { font: bold 32px system-ui; overflow-wrap: anywhere; text-align: right; }
 .error { color: #a12735; margin-top: 16px; }
 @media (max-width: 420px) {
