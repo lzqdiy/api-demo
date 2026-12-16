@@ -5,3 +5,7 @@
 !test_main.py
 !.wheels/
 !.wheels/*.whl
+!front-demo/package*.json
+!front-demo/index.html
+!front-demo/vite.config.js
+!front-demo/src/**
