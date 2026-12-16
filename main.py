@@ -8,7 +8,7 @@ def hello():
 
 @app.get("/health")
 def health():
-    return {"status": "OK"}
+    return {"status": "I amOK"}
 
 @app.get("/add")
 def add(a: int, b: int):

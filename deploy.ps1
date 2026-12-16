@@ -106,12 +106,12 @@ function Stop-Tree {
 }
 
 function Invoke-HealthCheck {
-    param([int]$TimeoutSec = 30)
+    param([int]$TimeoutSec = 30, [switch]$Rollback)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         try {
             $resp = Invoke-RestMethod -Uri "$baseUrl/health" -TimeoutSec 2 -ErrorAction Stop
-            if ($resp.status -eq "OK") { return $true }
+            if ($resp.status -eq "I amOK" -or ($Rollback -and $resp.status -eq "OK")) { return $true }
         } catch { }
         Start-Sleep -Seconds 1
     }
@@ -230,7 +230,7 @@ if ($healthOk -and $addOk) {
         }
         $restoredPid = Start-Server
         $restoredPid | Set-Content -Path $pidFile
-        $restoredHealth = Invoke-HealthCheck -TimeoutSec 30
+        $restoredHealth = Invoke-HealthCheck -TimeoutSec 30 -Rollback
         if ($restoredHealth) {
             Write-Log "[ROLLBACK] Previous version restored and healthy (PID $restoredPid)."
         } else {

@@ -36,7 +36,7 @@ jobs:
           from urllib.request import urlopen
 
           for path, expected in [
-              ("/health", {"status": "OK"}),
+              ("/health", {"status": "I amOK"}),
               ("/hello", {"message": "Hello World"}),
               ("/add?a=10&b=20", {"result": 30}),
           ]:
