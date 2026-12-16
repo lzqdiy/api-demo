@@ -20,7 +20,10 @@ jobs:
           persist-credentials: false
 
       - name: Build image and run pytest in the Dockerfile test stage
-        run: docker build --progress=plain -t api-demo:ci .
+        run: |
+          docker build --progress=plain -t api-demo:ci \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
 
       - name: Start container and verify API responses
         shell: bash
@@ -51,3 +54,53 @@ jobs:
       - name: Remove test container
         if: always()
         run: docker rm -f api-ci || true
+
+      - name: Export tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save -o "$RUNNER_TEMP/api-demo.tar" api-demo:ci
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/api-demo.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: ghcr-api-demo-main
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/lzqdiy/api-demo
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - name: Load tested image
+        run: docker load -i api-demo.tar
+      - name: Sign in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish commit tag and update latest for current main
+        shell: bash
+        run: |
+          publish_tag() {
+            docker tag api-demo:ci "$IMAGE:$1"
+            docker push "$IMAGE:$1"
+            docker buildx imagetools inspect "$IMAGE:$1"
+          }
+          publish_tag "sha-$GITHUB_SHA"
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            publish_tag latest
+          fi
+      - name: Sign out
+        if: always()
+        run: docker logout ghcr.io
