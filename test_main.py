@@ -123,6 +123,15 @@ def test_shared_chat(monkeypatch):
         monkeypatch.delenv("DEEPSEEK_API_KEY")
         assert a.post(path, json=follow).status_code == 503
         assert len(b.get(f"{path}/{cid}").json()) == 2
+        def clear_during_reply(messages):
+            assert b.delete(f"{path}/{cid}").json() == {"deleted": 2}
+            return "late reply"
+
+        monkeypatch.setattr(main, "deepseek", clear_during_reply)
+        assert a.post(path, json=follow).status_code == 409
+        assert a.get(f"{path}/{cid}").json() == []
+        assert cid not in [item["conversation_id"] for item in a.get(path).json()]
+        assert b.delete(f"{path}/{cid}").json() == {"deleted": 0}
     finally:
         with main.psycopg.connect(url) as conn:
             conn.execute("DELETE FROM chat_turns WHERE conversation_id = %s", (cid,))

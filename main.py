@@ -134,13 +134,16 @@ def init_chat(url):
         """)
 
 
-def chat_query(sql, params=()):
+def chat_query(sql, params=(), *, lock_id=None):
     url = os.getenv("DATABASE_URL")
     if not url:
         raise HTTPException(503, "请配置 DATABASE_URL")
     try:
         init_chat(url)
         with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as conn:
+            # Serialize deletion and final writes without locking during model calls.
+            if lock_id is not None:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id.int >> 65,))
             return conn.execute(sql, params).fetchall()
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "对话已更新，请查看后重新发送") from None
@@ -197,6 +200,16 @@ def deepseek(messages):
     raise HTTPException(502, "DeepSeek 未返回完整回复，请缩短问题后重试")
 
 
+@app.delete("/api/chat/{conversation_id}")
+def clear_chat(conversation_id: UUID):
+    return chat_query("""
+        WITH removed AS (
+            DELETE FROM chat_turns WHERE conversation_id = %s RETURNING 1
+        )
+        SELECT count(*) AS deleted FROM removed
+    """, (conversation_id,), lock_id=conversation_id)[0]
+
+
 @app.post("/api/chat")
 def send_chat(data: ChatInput):
     question = data.message.strip()
@@ -216,7 +229,12 @@ def send_chat(data: ChatInput):
     messages.append({"role": "user", "content": question})
     reply = deepseek(messages)
     number = turns[0]["turn_no"] + 1 if turns else 1
-    return chat_query("""
+    saved = chat_query("""
         INSERT INTO chat_turns (conversation_id, turn_no, question, reply)
-        VALUES (%s, %s, %s, %s) RETURNING *
-    """, (cid, number, question, reply))[0]
+        SELECT %s, %s, %s, %s
+        WHERE %s OR EXISTS (SELECT 1 FROM chat_turns WHERE conversation_id = %s AND turn_no = 1)
+        RETURNING *
+    """, (cid, number, question, reply, number == 1, cid), lock_id=cid)
+    if not saved:
+        raise HTTPException(409, "该对话已被清除，消息未保存")
+    return saved[0]

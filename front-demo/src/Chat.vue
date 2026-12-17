@@ -6,6 +6,7 @@ const search = ref(''), draft = ref(''), pending = ref('')
 const error = ref(''), offline = ref(''), drawer = ref(false)
 const log = ref(), editor = ref(), loading = ref(true)
 const drafts = new Map()
+const clearing = ref(false)
 const filtered = computed(() => items.value.filter(t =>
   (t.title + ' ' + t.preview).toLowerCase().includes(search.value.trim().toLowerCase())))
 const date = value => {
@@ -13,10 +14,8 @@ const date = value => {
   return d.toDateString() === new Date().toDateString()
     ? d.toTimeString().slice(0, 5) : d.toLocaleDateString('zh-CN')
 }
-async function api(path = '', data) {
-  const response = await fetch('/api/chat' + path, data && {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
-  })
+async function api(path = '', options) {
+  const response = await fetch('/api/chat' + path, options)
   const body = await response.json()
   if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '请求失败')
   return body
@@ -27,7 +26,7 @@ async function bottom() {
 }
 let timer, generation = 0, first = true
 async function sync() {
-  if (pending.value) return
+  if (pending.value || clearing.value) return
   const id = ++generation
   try {
     const list = await api()
@@ -36,6 +35,7 @@ async function sync() {
     if (first && list.length) active.value = list[0].conversation_id
     first = false
     const current = list.find(t => t.conversation_id === active.value)
+    if (active.value && !current) resetConversation()
     const last = turns.value.at(-1)?.turn_no || 0
     if (current && current.turn_no > last) {
       const more = await api('/' + active.value + '?after=' + last)
@@ -57,8 +57,31 @@ onMounted(() => {
   timer = setInterval(() => { if (!document.hidden && !loading.value) sync() }, 4000)
 })
 onUnmounted(() => { clearInterval(timer); generation++ })
+function resetConversation() {
+  drafts.delete(active.value)
+  active.value = null
+  turns.value = []
+  error.value = search.value = ''
+}
+async function clearHistory() {
+  const cid = active.value
+  if (!cid || pending.value || loading.value || clearing.value) return
+  if (!window.confirm('清除当前会话的全部聊天记录？所有浏览器都会同步删除，无法恢复。')) return
+  generation++
+  clearing.value = true
+  try {
+    await api('/' + cid, {method: 'DELETE'})
+    items.value = items.value.filter(t => t.conversation_id !== cid)
+    resetConversation()
+  } catch (e) {
+    error.value = '清除失败：' + e.message
+  } finally {
+    clearing.value = false
+    sync()
+  }
+}
 function select(cid) {
-  if (pending.value) return
+  if (pending.value || clearing.value) return
   drafts.set(active.value, draft.value)
   first = false
   active.value = cid
@@ -72,13 +95,16 @@ function select(cid) {
 }
 async function send() {
   const message = draft.value.trim()
-  if (!message || pending.value || loading.value) return
+  if (!message || pending.value || loading.value || clearing.value) return
   generation++
   error.value = draft.value = ''
   pending.value = message
   bottom()
   try {
-    const result = await api('', {conversation_id: active.value, message})
+    const result = await api('', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({conversation_id: active.value, message})
+    })
     drafts.delete(active.value)
     active.value = result.conversation_id
     first = false
@@ -134,7 +160,8 @@ function keydown(e) {
   </aside>
   <section>
     <header><button @click="drawer = !drawer" title="会话列表">☰</button>DeepSeek <small>共享聊天</small>
-      <button class="new" title="新建对话" @click="select(null)" :disabled="!!pending">＋</button>
+      <button v-if="active" class="clear-chat" :disabled="loading || !!pending || clearing" @click="clearHistory">{{ clearing ? '清除中…' : '清除聊天记录' }}</button>
+      <button class="new" title="新建对话" @click="select(null)" :disabled="!!pending || clearing">＋</button>
     </header>
     <div class="log" ref="log" aria-live="polite">
       <div class="empty" v-if="!turns.length && !pending">
@@ -155,7 +182,7 @@ function keydown(e) {
     <footer>
       <p role="alert" v-if="error || offline">{{ error || offline }}</p>
       <textarea ref="editor" v-model="draft" placeholder="给 DeepSeek 发送消息" maxlength="8000" :readonly="!!pending" @keydown="keydown"></textarea>
-      <div><small>Enter 发送，Shift + Enter 换行</small><button :disabled="!draft.trim() || !!pending || loading" @click="send">发送</button></div>
+      <div><small>Enter 发送，Shift + Enter 换行</small><button :disabled="!draft.trim() || !!pending || loading || clearing" @click="send">发送</button></div>
     </footer>
   </section>
 </div>

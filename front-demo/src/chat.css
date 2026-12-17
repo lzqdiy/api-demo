@@ -32,6 +32,11 @@ time{float:right;font-size:11px;margin:2px 0 0 8px}
 section{flex:1;min-width:0;display:flex;flex-direction:column}
 header{border-bottom:1px solid #e1e1e1;padding:0 24px;font-size:18px;font-weight:600}
 header button{display:none}
+header .clear-chat{display:block;margin-left:auto;font-size:13px;font-weight:400;color:#b73535;padding:8px 4px;white-space:nowrap}
+.clear-chat:hover{background:#ffeaea;border-radius:5px}
+.clear-chat:disabled{opacity:.5}
+.clear-chat + .new{margin-left:0}
+@media(max-width:400px){header small{display:none}}
 .log{overflow:auto;flex:1;padding:0 4%;scrollbar-width:thin}
 .empty{height:100%;display:grid;align-content:center;justify-items:center;gap:9px;color:#54565c;font-size:18px}
 .empty svg{width:88px;height:80px;color:#b7c4e1}
