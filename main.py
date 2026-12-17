@@ -1,6 +1,8 @@
 ﻿from pathlib import Path
 
 import os
+import base64
+from typing import Literal
 import json
 from urllib.error import HTTPError
 from urllib.request import Request as APIRequest, urlopen
@@ -123,6 +125,13 @@ class ChatInput(BaseModel):
 def init_chat(url):
     with psycopg.connect(url, connect_timeout=4) as conn:
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_avatars (
+                role text PRIMARY KEY CHECK (role IN ('user', 'bot')),
+                version uuid NOT NULL,
+                image bytea NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS chat_turns (
                 conversation_id uuid NOT NULL,
                 turn_no integer NOT NULL,
@@ -151,9 +160,45 @@ def chat_query(sql, params=(), *, lock_id=None):
         raise HTTPException(503, "聊天数据库不可用，请检查 PostgreSQL") from None
 
 
+AvatarRole = Literal["user", "bot"]
+
+
+class AvatarInput(BaseModel):
+    image: str | None = Field(max_length=120000)
+
+
+@app.get("/api/avatars/{role}")
+def avatar(role: AvatarRole):
+    rows = chat_query("SELECT image FROM chat_avatars WHERE role = %s", (role,))
+    if not rows:
+        raise HTTPException(404, "当前使用默认头像")
+    return Response(bytes(rows[0]["image"]), media_type="image/jpeg",
+                    headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+
+@app.put("/api/avatars/{role}")
+def update_avatar(role: AvatarRole, data: AvatarInput):
+    if data.image is None:
+        chat_query("DELETE FROM chat_avatars WHERE role = %s RETURNING role", (role,))
+        return {"version": None}
+    try:
+        raw = base64.b64decode(data.image, validate=True)
+    except ValueError:
+        raise HTTPException(422, "头像编码无效") from None
+    if not raw.startswith(b"\xff\xd8\xff") or not raw.endswith(b"\xff\xd9"):
+        raise HTTPException(422, "请上传 JPEG 图片")
+    return chat_query("""
+        INSERT INTO chat_avatars (role, version, image) VALUES (%s, %s, %s)
+        ON CONFLICT (role) DO UPDATE SET version = excluded.version, image = excluded.image
+        RETURNING version
+    """, (role, uuid4(), raw))[0]
+
+
 @app.get("/api/chat")
 def conversations(response: Response):
     response.headers["Cache-Control"] = "no-store"
+    versions = chat_query("SELECT role, version FROM chat_avatars")
+    response.headers["X-Avatars"] = json.dumps({r["role"]: str(r["version"]) for r in versions})
     return chat_query("""
         SELECT f.conversation_id, left(f.question, 32) AS title,
                left(t.reply, 80) AS preview, t.created_at, t.turn_no

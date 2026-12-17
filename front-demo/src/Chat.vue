@@ -1,5 +1,18 @@
 ﻿<script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import Avatar from './Avatar.vue'
+import AvatarEditor from './AvatarEditor.vue'
+
+const avatarEditor = ref()
+const images = ref({user:'', bot:''})
+let revision = 0
+function showAvatar(role, version) {
+  images.value[role] = version ? '/api/avatars/' + role + '?v=' + version : ''
+}
+function savedAvatar(role, version) {
+  revision++
+  showAvatar(role, version)
+}
 
 const items = ref([]), turns = ref([]), active = ref(null)
 const search = ref(''), draft = ref(''), pending = ref('')
@@ -27,9 +40,14 @@ const date = value => {
     ? d.toTimeString().slice(0, 5) : d.toLocaleDateString('zh-CN')
 }
 async function api(path = '', options) {
+  const before = revision
   const response = await fetch('/api/chat' + path, options)
   const body = await response.json()
   if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '请求失败')
+  if (!path && !options && before === revision) {
+    const versions = JSON.parse(response.headers.get('X-Avatars') || '{}')
+    for (const role of ['user', 'bot']) showAvatar(role, versions[role])
+  }
   return body
 }
 async function bottom() {
@@ -158,8 +176,8 @@ function keydown(e) {
     <symbol id="bubble" viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a10 8.5 0 0 0-7 14.6L4 22l5-2.4A10 8.5 0 1 0 12 3"/></symbol>
   </svg>
   <nav>
-    <div class="portrait"></div>
-    <button title="聊天" @click="drawer = !drawer"><svg><use href="#bubble"/></svg></button>
+    <button class="avatar" title="更换头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
+    <button class="chat-icon" title="聊天" @click="drawer = !drawer"><svg><use href="#bubble"/></svg></button>
     <a href="/calculator" title="加法计算器"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M7 7h10M7 12h2m2 0h2m2 0h2M7 17h2m2 0h2m2 0h2"/></svg></a>
     <button class="menu" title="显示或隐藏会话" @click="drawer = !drawer">☰</button>
   </nav>
@@ -170,13 +188,14 @@ function keydown(e) {
       <button title="新建对话" :disabled="!!pending" @click="select(null)">＋</button>
     </div>
     <button v-if="!active && !search" class="row selected" @click="select(null)">
-      <svg class="bot"><use href="#whale"/></svg><span>DeepSeek<small>新对话</small></span>
+      <Avatar role-name="bot" :src="images.bot"/><span>DeepSeek<small>新对话</small></span>
     </button>
     <button v-for="t in filtered" :key="t.conversation_id" class="row" :class="{selected:t.conversation_id===active}" @click="select(t.conversation_id)" :disabled="!!pending">
-      <svg class="bot"><use href="#whale"/></svg>
+      <Avatar role-name="bot" :src="images.bot"/>
       <span><time>{{ date(t.created_at) }}</time>{{ t.title }}<small>{{ t.preview }}</small></span>
     </button>
     <p v-if="search && !filtered.length">没有匹配的会话</p>
+    <button class="mobile-calc avatar-settings" @click="avatarEditor.open('user')">更换头像 <span>›</span></button>
     <a class="mobile-calc" href="/calculator">加法计算器 <span>›</span></a>
   </aside>
   <section>
@@ -186,18 +205,18 @@ function keydown(e) {
     </header>
     <div class="log" ref="log" aria-live="polite">
       <div class="empty" v-if="!turns.length && !pending">
-        <svg><use href="#whale"/></svg>
+        <button class="avatar" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button>
         <strong>{{ loading ? '正在加载…' : '你好，我是 DeepSeek' }}</strong>
         <small>所有浏览器均可查看和继续这里的对话</small>
       </div>
       <template v-for="t in turns" :key="t.turn_no">
         <time>{{ date(t.created_at) }}</time>
-        <article class="mine"><div class="portrait"></div><div>{{ t.question }}</div></article>
-        <article><svg class="bot"><use href="#whale"/></svg><div>{{ t.reply }}</div></article>
+        <article class="mine"><button class="avatar" title="更换我的头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button><div>{{ t.question }}</div></article>
+        <article><button class="avatar" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button><div>{{ t.reply }}</div></article>
       </template>
       <template v-if="pending">
-        <article class="mine"><div class="portrait"></div><div>{{ pending }}</div></article>
-        <article><svg class="bot"><use href="#whale"/></svg><div>正在回复…</div></article>
+        <article class="mine"><Avatar :src="images.user"/><div>{{ pending }}</div></article>
+        <article><Avatar role-name="bot" :src="images.bot"/><div>正在回复…</div></article>
       </template>
     </div>
     <footer>
@@ -206,5 +225,6 @@ function keydown(e) {
       <div><small>Enter 发送，Shift + Enter 换行</small><button :disabled="!draft.trim() || !!pending || loading || clearing" @click="send">发送</button></div>
     </footer>
   </section>
+  <AvatarEditor ref="avatarEditor" :images="images" @saved="savedAvatar"/>
 </div>
 </template>

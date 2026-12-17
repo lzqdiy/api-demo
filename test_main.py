@@ -135,3 +135,9 @@ def test_shared_chat(monkeypatch):
     finally:
         with main.psycopg.connect(url) as conn:
             conn.execute("DELETE FROM chat_turns WHERE conversation_id = %s", (cid,))
+
+
+def test_avatar_validation():
+    assert client.put("/api/avatars/other", json={"image": None}).status_code == 422
+    for image in ["not-base64", "aGVsbG8=", "a" * 120001]:
+        assert client.put("/api/avatars/user", json={"image": image}).status_code == 422
