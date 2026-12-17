@@ -80,10 +80,16 @@ def test_history_database(monkeypatch):
         assert "no-store" in response.headers["cache-control"]
         assert response.json() == {"a": 7, "b": -7, "result": 0, "formula": "7 + (-7)"}
         assert other.get("/calculations/last").json()["result"] == 3
+        display = {"formula": "√(9)+0.2×3", "result": "3.6"}
+        assert first.post("/calculations", json=display).json() == display
+        assert reopened.get("/calculations/last").json() == display
+        assert other.get("/calculations/last").json()["result"] == 3
+        assert first.post("/calculations", json=dict(display, result="Infinity")).status_code == 422
     finally:
         with psycopg.connect(url) as conn:
             for browser in (first, other):
                 if key := browser.cookies.get("calculator_id"):
+                    conn.execute("DELETE FROM calculator_display WHERE browser_id = %s", (UUID(key),))
                     conn.execute("DELETE FROM last_calculation WHERE browser_id = %s", (UUID(key),))
 
 

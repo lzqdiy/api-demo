@@ -1,10 +1,10 @@
-﻿import { test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-test('Vue form calls the FastAPI add endpoint through Vite', async t => {
+test('Calculator keypad, keyboard and persistence through Vite', async t => {
   const { preview } = await import('vite')
   const server = await preview({ preview: { port: 0 } })
   t.after(() => server.close())
@@ -27,37 +27,43 @@ test('Vue form calls the FastAPI add endpoint through Vite', async t => {
     return response
   }
   const script = document.querySelector('script[type=module]').getAttribute('src')
-  async function ready() {
-    for (let i = 0; document.querySelector('button').disabled && i < 110; i++) await wait(100)
-    assert.equal(document.querySelector('button').disabled, false)
+  const output = () => document.querySelector('output').textContent
+  const click = key => [...document.querySelectorAll('button')].find(b =>
+    b.dataset.key === key || b.textContent === key).click()
+  const sequence = async (...keys) => {
+    for (const key of keys) { click(key); await wait(0) }
+    return output()
   }
   await import('../dist' + script)
-  const back = document.querySelector('a.return-chat')
-  assert.equal(back.href, url)
-  assert.match(back.textContent, /返回聊天/)
-  await ready()
-  const inputs = document.querySelectorAll('input')
-  const button = document.querySelector('button')
-  async function submit(a, b) {
-    inputs.forEach((input, i) => {
-      input.value = [a, b][i]
-      input.dispatchEvent(new window.Event('input', { bubbles: true }))
-    })
-    button.click()
-    await wait(0)
-    for (let i = 0; button.disabled && i < 110; i++) await wait(100)
-    return document.querySelector('output').textContent
+  assert.equal(document.querySelector('a.return-chat').href, url)
+  assert.equal(await sequence('2', '+', '3', '×', '4'), '14')
+  assert.equal(await sequence('AC', '(', '2', '+', '3', ')', '×', '4'), '20')
+  assert.equal(await sequence('AC', '.', '1', '+', '.', '2'), '0.3')
+  assert.equal(await sequence('AC', '2', '0', '0', '+', '1', '0', '%'), '220')
+  assert.equal(await sequence('AC', '4', '±', 'x²', '√'), '4')
+  assert.equal(await sequence('1/x'), '0.25')
+  await sequence('M+', 'AC', 'MR', '×', '8')
+  assert.equal(output(), '2')
+  await sequence('MC', 'AC', '9', '÷', '0', '=')
+  assert.match(document.querySelector('[role=alert]').textContent, /零/)
+  assert.equal(await sequence('⌫', '3'), '3')
+  await sequence('AC', '9', '±', '√', '=')
+  assert.match(document.querySelector('[role=alert]').textContent, /负数/)
+  await sequence('AC')
+  for (const key of ['1', '2', '/', '4', '+', '0', '.', '5', 'Enter']) {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', {key}))
   }
-  assert.equal(await submit('10', '20'), '30')
-  assert.equal(await submit('-7', '7'), '0')
-  assert.equal(await submit('abc', '2'), '—')
-  assert.match(document.querySelector('[role=alert]').textContent, /整数/)
-  assert.ok(cookie.startsWith('calculator_id='))
+  await wait(0)
+  assert.equal(output(), '3.5')
+  for (let i = 0; !cookie && i < 100; i++) await wait(100)
+  assert.ok(cookie.startsWith('calculator_id='), document.body.textContent)
+  document.querySelector('#app').__vue_app__.unmount()
   document.body.innerHTML = '<div id="app"></div>'
   await import('../dist' + script + '?reopen')
-  await ready()
-  assert.deepEqual([...document.querySelectorAll('input')].map(el => el.value), ['-7', '7'])
-  assert.equal(document.querySelector('output').textContent, '0')
-  assert.match(document.querySelector('.answer').textContent, /-7 \+ 7 =/)
-  assert.deepEqual(calls, ['/calculations/last', '/add', '/add', '/calculations/last'])
+  for (let i = 0; output() !== '3.5' && i < 100; i++) await wait(100)
+  assert.equal(output(), '3.5')
+  assert.match(document.querySelector('.formula').textContent, /12÷4\+0.5 =/)
+  assert.deepEqual(calls, ['/calculations/last', '/calculations', '/calculations/last'])
+  assert.equal(await sequence('×', '2'), '7')
+  document.querySelector('#app').__vue_app__.unmount()
 })

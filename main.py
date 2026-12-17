@@ -53,6 +53,14 @@ class Operands(BaseModel):
 def initialize(url: str):
     with psycopg.connect(url, connect_timeout=4) as conn:
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS calculator_display (
+                browser_id uuid PRIMARY KEY,
+                formula text NOT NULL,
+                result text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS last_calculation (
                 browser_id uuid PRIMARY KEY,
                 a bigint NOT NULL,
@@ -128,10 +136,35 @@ def last_calculation(request: Request, response: Response):
     key = browser_id(request)
     if key is None:
         return None
-    return query(
-        "SELECT a, b, formula, result FROM last_calculation WHERE browser_id = %s",
-        (key,),
-    )
+    row = query("""
+        SELECT json_build_object('formula', formula, 'result', result) AS display, updated_at
+        FROM calculator_display WHERE browser_id = %s
+        UNION ALL
+        SELECT json_build_object('formula', formula, 'result', result, 'a', a, 'b', b), updated_at
+        FROM last_calculation WHERE browser_id = %s
+        ORDER BY updated_at DESC LIMIT 1
+    """, (key, key))
+    return row["display"] if row else None
+
+
+class CalculatorDisplay(BaseModel):
+    formula: str = Field(min_length=1, max_length=160, pattern=r"^[0-9.e+×÷%²√() -]+$")
+    result: str = Field(max_length=64, pattern=r"^-?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]{1,3})?$")
+
+
+@app.post("/calculations")
+def save_display(data: CalculatorDisplay, request: Request, response: Response):
+    key = browser_id(request) or uuid4()
+    saved = query("""
+        INSERT INTO calculator_display (browser_id, formula, result) VALUES (%s, %s, %s)
+        ON CONFLICT (browser_id) DO UPDATE SET
+            formula = EXCLUDED.formula, result = EXCLUDED.result, updated_at = now()
+        RETURNING formula, result
+    """, (key, data.formula, data.result))
+    response.set_cookie("calculator_id", str(key), max_age=365 * 86400,
+                        httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    response.headers["Cache-Control"] = "private, no-store"
+    return saved
 
 
 @app.post("/add")

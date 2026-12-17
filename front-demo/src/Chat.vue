@@ -369,7 +369,7 @@ function keydown(e) {
   <nav>
     <button class="avatar" title="更换头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
     <button class="chat-icon" title="聊天" @click="drawer = !drawer"><svg><use href="#bubble"/></svg></button>
-    <a href="/calculator" title="加法计算器"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M7 7h10M7 12h2m2 0h2m2 0h2M7 17h2m2 0h2m2 0h2"/></svg></a>
+    <a href="/calculator" title="计算器"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M7 7h10M7 12h2m2 0h2m2 0h2M7 17h2m2 0h2m2 0h2"/></svg></a>
     <a title="收藏夹" aria-label="收藏夹" href="/bookmarks">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
         <path d="M5 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v18l-7-5-7 5z"/>
@@ -392,7 +392,7 @@ function keydown(e) {
     </button>
     <p v-if="search && !filtered.length">没有匹配的会话</p>
     <button class="mobile-calc avatar-settings" @click="avatarEditor.open('user')">更换头像 <span>›</span></button>
-    <a class="mobile-calc" href="/calculator">加法计算器 <span>›</span></a>
+    <a class="mobile-calc" href="/calculator">计算器 <span>›</span></a>
     <a class="mobile-calc" href="/bookmarks">收藏夹 <span>›</span></a>
   </aside>
   <section>
