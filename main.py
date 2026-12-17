@@ -1,13 +1,16 @@
 ﻿from pathlib import Path
 
 import os
+import json
+from urllib.error import HTTPError
+from urllib.request import Request as APIRequest, urlopen
 from functools import lru_cache
 from uuid import UUID, uuid4
 
 import psycopg
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, StrictInt
+from pydantic import BaseModel, Field, StrictInt
 from psycopg.rows import dict_row
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,6 +23,7 @@ if (web / "index.html").is_file():
     app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
 
     @app.get("/", include_in_schema=False)
+    @app.get("/calculator", include_in_schema=False)
     def homepage():
         return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -108,3 +112,111 @@ def save_addition(values: Operands, request: Request, response: Response):
                         httponly=True, samesite="lax", secure=request.url.scheme == "https")
     response.headers["Cache-Control"] = "private, no-store"
     return saved
+
+
+class ChatInput(BaseModel):
+    conversation_id: UUID | None = None
+    message: str = Field(min_length=1, max_length=8000)
+
+
+@lru_cache(maxsize=1)
+def init_chat(url):
+    with psycopg.connect(url, connect_timeout=4) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_turns (
+                conversation_id uuid NOT NULL,
+                turn_no integer NOT NULL,
+                question text NOT NULL,
+                reply text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (conversation_id, turn_no)
+            )
+        """)
+
+
+def chat_query(sql, params=()):
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise HTTPException(503, "请配置 DATABASE_URL")
+    try:
+        init_chat(url)
+        with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as conn:
+            return conn.execute(sql, params).fetchall()
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "对话已更新，请查看后重新发送") from None
+    except psycopg.Error:
+        raise HTTPException(503, "聊天数据库不可用，请检查 PostgreSQL") from None
+
+
+@app.get("/api/chat")
+def conversations(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return chat_query("""
+        SELECT f.conversation_id, left(f.question, 32) AS title,
+               left(t.reply, 80) AS preview, t.created_at, t.turn_no
+        FROM chat_turns f
+        CROSS JOIN LATERAL (
+            SELECT reply, created_at, turn_no FROM chat_turns
+            WHERE conversation_id = f.conversation_id ORDER BY turn_no DESC LIMIT 1
+        ) t
+        WHERE f.turn_no = 1 ORDER BY t.created_at DESC
+    """)
+
+
+@app.get("/api/chat/{conversation_id}")
+def history(conversation_id: UUID, response: Response, after: int = 0):
+    response.headers["Cache-Control"] = "no-store"
+    return chat_query("""
+        SELECT * FROM chat_turns WHERE conversation_id = %s AND turn_no > %s
+        ORDER BY turn_no
+    """, (conversation_id, after))
+
+
+def deepseek(messages):
+    key = os.getenv("DEEPSEEK_API_KEY")
+    if not key:
+        raise HTTPException(503, "请在服务端 .env 中设置 DEEPSEEK_API_KEY 并重启服务")
+    request = APIRequest("https://api.deepseek.com/chat/completions",
+                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                         data=json.dumps({
+                             "model": os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
+                             "messages": messages, "thinking": {"type": "disabled"},
+                             "max_tokens": 4096,
+                         }).encode())
+    try:
+        with urlopen(request, timeout=90) as result:
+            choice = json.load(result)["choices"][0]
+            reply = choice["message"]["content"]
+            if isinstance(reply, str) and reply.strip() and choice["finish_reason"] == "stop":
+                return reply.strip()
+    except HTTPError as exc:
+        errors = {401: "DeepSeek 密钥无效", 402: "DeepSeek 余额不足", 429: "请求过于频繁，请稍后再试"}
+        raise HTTPException(502, errors.get(exc.code, "DeepSeek 请求失败，请稍后再试")) from None
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        raise HTTPException(502, "DeepSeek 连接或响应异常，请重试") from None
+    raise HTTPException(502, "DeepSeek 未返回完整回复，请缩短问题后重试")
+
+
+@app.post("/api/chat")
+def send_chat(data: ChatInput):
+    question = data.message.strip()
+    if not question or "\x00" in question:
+        raise HTTPException(422, "请输入有效消息")
+    cid = data.conversation_id or uuid4()
+    turns = chat_query("""
+        SELECT turn_no, question, reply FROM chat_turns
+        WHERE conversation_id = %s ORDER BY turn_no DESC LIMIT 10
+    """, (cid,))
+    if data.conversation_id and not turns:
+        raise HTTPException(404, "对话不存在")
+    messages = []
+    for turn in reversed(turns):
+        messages.extend([{"role": "user", "content": turn["question"]},
+                         {"role": "assistant", "content": turn["reply"]}])
+    messages.append({"role": "user", "content": question})
+    reply = deepseek(messages)
+    number = turns[0]["turn_no"] + 1 if turns else 1
+    return chat_query("""
+        INSERT INTO chat_turns (conversation_id, turn_no, question, reply)
+        VALUES (%s, %s, %s, %s) RETURNING *
+    """, (cid, number, question, reply))[0]

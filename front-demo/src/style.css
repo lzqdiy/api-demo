@@ -15,6 +15,21 @@ main {
   border-radius: 24px;
   box-shadow: 6px 7px #242238;
 }
+.return-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 8px 14px;
+  border: 2px solid;
+  border-radius: 12px;
+  background: #eee8ff;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.return-chat:hover { background: #dcd0ff; }
 header, .answer { display: flex; align-items: center; gap: 16px; }
 svg { width: 54px; flex: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; transform: rotate(-9deg); }
 h1 { margin: 0; font-size: 26px; }

@@ -88,6 +88,7 @@ async function add() {
 
 <template>
   <main>
+    <a class="return-chat" href="/"><span aria-hidden="true">←</span> 返回聊天</a>
     <header>
       <svg viewBox="0 0 56 56" aria-hidden="true">
         <rect x="6" y="3" width="44" height="50" rx="10" fill="#bba6ff"/>

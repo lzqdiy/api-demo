@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+﻿import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -9,7 +9,7 @@ test('Vue form calls the FastAPI add endpoint through Vite', async t => {
   const server = await preview({ preview: { port: 0 } })
   t.after(() => server.close())
   const url = server.resolvedUrls.local[0]
-  const { window } = new JSDOM(await readFile('dist/index.html', 'utf8'), { url })
+  const { window } = new JSDOM(await readFile('dist/index.html', 'utf8'), { url: url + 'calculator' })
   t.after(() => window.close())
   for (const name of ['window', 'document', 'Document', 'ShadowRoot', 'Element', 'SVGElement', 'MutationObserver']) {
     globalThis[name] = window[name]
@@ -32,6 +32,9 @@ test('Vue form calls the FastAPI add endpoint through Vite', async t => {
     assert.equal(document.querySelector('button').disabled, false)
   }
   await import('../dist' + script)
+  const back = document.querySelector('a.return-chat')
+  assert.equal(back.href, url)
+  assert.match(back.textContent, /返回聊天/)
   await ready()
   const inputs = document.querySelectorAll('input')
   const button = document.querySelector('button')

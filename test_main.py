@@ -85,3 +85,44 @@ def test_history_database(monkeypatch):
             for browser in (first, other):
                 if key := browser.cookies.get("calculator_id"):
                     conn.execute("DELETE FROM last_calculation WHERE browser_id = %s", (UUID(key),))
+
+
+def test_shared_chat(monkeypatch):
+    import os
+    import main
+    from io import BytesIO
+    import json
+
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    requests = []
+
+    def mock_api(request, timeout):
+        requests.append(json.loads(request.data)["messages"])
+        return BytesIO(b'{"choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}]}')
+
+    monkeypatch.setattr(main, "urlopen", mock_api)
+    a, b = TestClient(app), TestClient(app)
+    path = "/api/chat"
+    assert a.post(path, json={"message": " "}).status_code == 422
+    result = a.post(path, json={"message": "Hi"})
+    assert result.status_code == 200, result.text
+    cid = result.json()["conversation_id"]
+    try:
+        assert cid in [item["conversation_id"] for item in b.get(path).json()]
+        assert b.get(f"{path}/{cid}").json() == [result.json()]
+        follow = {"conversation_id": cid, "message": "Again"}
+        assert b.post(path, json=follow).status_code == 200
+        assert requests[-1] == [{"role": "user", "content": "Hi"},
+                                {"role": "assistant", "content": "Hello"},
+                                {"role": "user", "content": "Again"}]
+        assert a.get(f"{path}/{cid}?after=1").json()[0]["question"] == "Again"
+        monkeypatch.delenv("DEEPSEEK_API_KEY")
+        assert a.post(path, json=follow).status_code == 503
+        assert len(b.get(f"{path}/{cid}").json()) == 2
+    finally:
+        with main.psycopg.connect(url) as conn:
+            conn.execute("DELETE FROM chat_turns WHERE conversation_id = %s", (cid,))
