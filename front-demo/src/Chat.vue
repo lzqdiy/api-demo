@@ -5,6 +5,18 @@ const items = ref([]), turns = ref([]), active = ref(null)
 const search = ref(''), draft = ref(''), pending = ref('')
 const error = ref(''), offline = ref(''), drawer = ref(false)
 const log = ref(), editor = ref(), loading = ref(true)
+const layout = ref()
+const viewport = window.visualViewport
+function resizeChat() {
+  if (!viewport || !layout.value) return
+  const el = log.value
+  const follow = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  // Keep pinch zoom independent of keyboard resizing.
+  if (viewport.scale !== 1) return
+  layout.value.style.height = viewport.height + 'px'
+  layout.value.style.top = viewport.offsetTop + 'px'
+  if (follow) el.scrollTop = el.scrollHeight
+}
 const drafts = new Map()
 const clearing = ref(false)
 const filtered = computed(() => items.value.filter(t =>
@@ -53,10 +65,18 @@ async function sync() {
   }
 }
 onMounted(() => {
+  resizeChat()
+  viewport?.addEventListener('resize', resizeChat)
+  viewport?.addEventListener('scroll', resizeChat)
   sync()
   timer = setInterval(() => { if (!document.hidden && !loading.value) sync() }, 4000)
 })
-onUnmounted(() => { clearInterval(timer); generation++ })
+onUnmounted(() => {
+  viewport?.removeEventListener('resize', resizeChat)
+  viewport?.removeEventListener('scroll', resizeChat)
+  clearInterval(timer)
+  generation++
+})
 function resetConversation() {
   drafts.delete(active.value)
   active.value = null
@@ -128,7 +148,7 @@ function keydown(e) {
 </script>
 
 <template>
-<div class="chat" :class="{drawer}">
+<div ref="layout" class="chat" :class="{drawer}">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="whale" viewBox="0 0 48 48">
       <path fill="currentColor" d="M5 24Q8 10 22 16Q30 20 35 25Q32 17 37 12Q40 15 40 19L46 17Q46 24 39 26Q31 43 13 34Q6 30 5 24Z"/>
@@ -157,6 +177,7 @@ function keydown(e) {
       <span><time>{{ date(t.created_at) }}</time>{{ t.title }}<small>{{ t.preview }}</small></span>
     </button>
     <p v-if="search && !filtered.length">没有匹配的会话</p>
+    <a class="mobile-calc" href="/calculator">加法计算器 <span>›</span></a>
   </aside>
   <section>
     <header><button @click="drawer = !drawer" title="会话列表">☰</button>DeepSeek <small>共享聊天</small>
@@ -181,7 +202,7 @@ function keydown(e) {
     </div>
     <footer>
       <p role="alert" v-if="error || offline">{{ error || offline }}</p>
-      <textarea ref="editor" v-model="draft" placeholder="给 DeepSeek 发送消息" maxlength="8000" :readonly="!!pending" @keydown="keydown"></textarea>
+      <textarea ref="editor" rows="1" v-model="draft" placeholder="给 DeepSeek 发送消息" maxlength="8000" :readonly="!!pending" @keydown="keydown"></textarea>
       <div><small>Enter 发送，Shift + Enter 换行</small><button :disabled="!draft.trim() || !!pending || loading || clearing" @click="send">发送</button></div>
     </footer>
   </section>

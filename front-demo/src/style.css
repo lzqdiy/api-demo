@@ -53,6 +53,9 @@ output { font: bold 32px system-ui; overflow-wrap: anywhere; text-align: right; 
 @media (max-width: 420px) {
   #app { padding: 14px; }
   .inputs { gap: 6px; }
+  .inputs label, output { min-width: 0; }
+  .answer { padding: 12px; flex-wrap: wrap; }
+  output { font-size: 26px; }
   input { padding: 0 7px; }
   header { gap: 10px; }
   svg { width: 40px; }
