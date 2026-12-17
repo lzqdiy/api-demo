@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "npm run build && node --test tests/add.test.js tests/chat.test.js",
+    "test": "npm run build && node --test tests/add.test.js tests/chat.test.js tests/bookmarks.test.js",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"

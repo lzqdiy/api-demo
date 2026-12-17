@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 import os
 import base64
@@ -25,6 +25,7 @@ if (web / "index.html").is_file():
     app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
 
     @app.get("/", include_in_schema=False)
+    @app.get("/bookmarks", include_in_schema=False)
     @app.get("/calculator", include_in_schema=False)
     def homepage():
         return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
@@ -68,20 +69,34 @@ def initialize_bookmarks(url: str):
     with psycopg.connect(url, connect_timeout=4) as conn:
         # Serialize first use across workers and leave the legacy table intact.
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('shared_bookmarks'))")
-        if conn.execute("SELECT to_regclass('shared_bookmarks')").fetchone()[0]:
-            return
+        existing = conn.execute("SELECT to_regclass('shared_bookmarks')").fetchone()[0]
         conn.execute("""
-            CREATE TABLE shared_bookmarks (
+            CREATE TABLE IF NOT EXISTS shared_bookmarks (
                 name text NOT NULL,
                 url text PRIMARY KEY,
                 updated_at timestamptz NOT NULL DEFAULT now()
             )
         """)
-        if conn.execute("SELECT to_regclass('bookmarks')").fetchone()[0]:
+        if not existing and conn.execute("SELECT to_regclass('bookmarks')").fetchone()[0]:
             conn.execute("""
                 INSERT INTO shared_bookmarks (name, url, updated_at)
                 SELECT DISTINCT ON (url) name, url, updated_at FROM bookmarks
                 ORDER BY url, updated_at DESC, browser_id
+            """)
+        if "id" not in [col.name for col in conn.execute("SELECT * FROM shared_bookmarks LIMIT 0").description]:
+            conn.execute("""
+                ALTER TABLE shared_bookmarks
+                ADD COLUMN id bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+                ADD COLUMN position bigint
+            """)
+            # Preserve the previous order. New rows use their increasing id as rank.
+            conn.execute("""
+                WITH ranked AS (
+                    SELECT id, row_number() OVER (ORDER BY updated_at DESC, url) AS n
+                    FROM shared_bookmarks
+                )
+                UPDATE shared_bookmarks b SET position = -ranked.n
+                FROM ranked WHERE b.id = ranked.id
             """)
 
 
@@ -94,6 +109,8 @@ def query(sql, params, *, setup=initialize, many=False):
         with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as conn:
             cursor = conn.execute(sql, params)
             return cursor.fetchall() if many else cursor.fetchone()
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "URL already bookmarked") from None
     except psycopg.Error:
         raise HTTPException(503, "Database unavailable") from None
 
@@ -143,32 +160,71 @@ class BookmarkInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     url: HttpUrl
 
+    def values(self):
+        name = self.name.strip()
+        if not name or "\x00" in name:
+            raise HTTPException(422, "Invalid website name")
+        return name, str(self.url)
+
 
 @app.get("/api/bookmarks")
 def bookmarks(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return query("""
-        SELECT name, url FROM shared_bookmarks
-        ORDER BY updated_at DESC, url
+        SELECT id, name, url FROM shared_bookmarks
+        ORDER BY COALESCE(position, id) DESC
     """, (), setup=initialize_bookmarks, many=True)
 
 
 @app.post("/api/bookmarks")
 def save_bookmark(data: BookmarkInput):
-    name = data.name.strip()
-    if not name or "\x00" in name:
-        raise HTTPException(422, "Invalid website name")
     return query("""
         INSERT INTO shared_bookmarks (name, url) VALUES (%s, %s)
         ON CONFLICT (url) DO UPDATE SET
-            name = EXCLUDED.name, updated_at = now()
-        RETURNING name, url
-    """, (name, str(data.url)), setup=initialize_bookmarks)
+            name = EXCLUDED.name, position = EXCLUDED.id, updated_at = now()
+        RETURNING id, name, url
+    """, data.values(), setup=initialize_bookmarks)
+
+
+def change_bookmark(sql, params):
+    result = query(sql, params, setup=initialize_bookmarks)
+    if not result:
+        raise HTTPException(404, "Bookmark not found")
+    return result
+
+
+@app.put("/api/bookmarks/{bookmark_id}")
+def edit_bookmark(bookmark_id: int, data: BookmarkInput):
+    return change_bookmark("""
+        UPDATE shared_bookmarks SET name = %s, url = %s, updated_at = now()
+        WHERE id = %s RETURNING id, name, url
+    """, (*data.values(), bookmark_id))
+
+
+@app.delete("/api/bookmarks/{bookmark_id}")
+def delete_bookmark(bookmark_id: int):
+    return change_bookmark("""
+        DELETE FROM shared_bookmarks WHERE id = %s RETURNING id
+    """, (bookmark_id,))
+
+
+@app.post("/api/bookmarks/{bookmark_id}/swap/{other_id}")
+def swap_bookmarks(bookmark_id: int, other_id: int):
+    return change_bookmark("""
+        WITH pair AS (
+            SELECT id, COALESCE(position, id) AS rank FROM shared_bookmarks
+            WHERE id IN (%s, %s) ORDER BY id FOR UPDATE
+        )
+        UPDATE shared_bookmarks b SET position = other.rank
+        FROM pair current_row JOIN pair other ON current_row.id <> other.id
+        WHERE b.id = current_row.id RETURNING b.id
+    """, (bookmark_id, other_id))
 
 
 class ChatInput(BaseModel):
     conversation_id: UUID | None = None
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(default="", max_length=8000)
+    image: str | None = Field(default=None, max_length=2800000)
 
 
 @lru_cache(maxsize=1)
@@ -191,6 +247,7 @@ def init_chat(url):
                 PRIMARY KEY (conversation_id, turn_no)
             )
         """)
+        conn.execute("ALTER TABLE chat_turns ADD COLUMN IF NOT EXISTS image bytea")
 
 
 def chat_query(sql, params=(), *, lock_id=None):
@@ -250,8 +307,8 @@ def conversations(response: Response):
     versions = chat_query("SELECT role, version FROM chat_avatars")
     response.headers["X-Avatars"] = json.dumps({r["role"]: str(r["version"]) for r in versions})
     return chat_query("""
-        SELECT f.conversation_id, left(f.question, 32) AS title,
-               left(t.reply, 80) AS preview, t.created_at, t.turn_no
+        SELECT f.conversation_id, coalesce(nullif(left(f.question, 32), ''), '[图片]') AS title,
+               coalesce(nullif(left(t.reply, 80), ''), '[图片]') AS preview, t.created_at, t.turn_no
         FROM chat_turns f
         CROSS JOIN LATERAL (
             SELECT reply, created_at, turn_no FROM chat_turns
@@ -265,19 +322,35 @@ def conversations(response: Response):
 def history(conversation_id: UUID, response: Response, after: int = 0):
     response.headers["Cache-Control"] = "no-store"
     return chat_query("""
-        SELECT * FROM chat_turns WHERE conversation_id = %s AND turn_no > %s
+        SELECT conversation_id, turn_no, question, reply, created_at, image IS NOT NULL AS has_image
+        FROM chat_turns WHERE conversation_id = %s AND turn_no > %s
         ORDER BY turn_no
     """, (conversation_id, after))
+
+
+@app.get("/api/chat/{conversation_id}/{turn_no}/image")
+def chat_image(conversation_id: UUID, turn_no: int):
+    rows = chat_query("""
+        SELECT image FROM chat_turns
+        WHERE conversation_id = %s AND turn_no = %s AND image IS NOT NULL
+    """, (conversation_id, turn_no))
+    if not rows:
+        raise HTTPException(404, "图片不存在")
+    return Response(bytes(rows[0]["image"]), media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def deepseek(messages):
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise HTTPException(503, "请在服务端 .env 中设置 DEEPSEEK_API_KEY 并重启服务")
+    model = os.getenv("DEEPSEEK_MODEL") or "deepseek-flash"
+    if isinstance(messages[-1]["content"], list):
+        model = "deepseek-flash"
     request = APIRequest("https://api.deepseek.com/chat/completions",
                          headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                          data=json.dumps({
-                             "model": os.getenv("DEEPSEEK_MODEL") or "deepseek-flash",
+                             "model": model,
                              "messages": messages, "thinking": {"type": "disabled"},
                              "max_tokens": 4096,
                          }).encode())
@@ -308,7 +381,15 @@ def clear_chat(conversation_id: UUID):
 @app.post("/api/chat")
 def send_chat(data: ChatInput):
     question = data.message.strip()
-    if not question or "\x00" in question:
+    image = None
+    if data.image is not None:
+        try:
+            image = base64.b64decode(data.image, validate=True)
+        except ValueError:
+            raise HTTPException(422, "图片编码无效") from None
+        if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
+            raise HTTPException(422, "图片格式无效")
+    if (not question and not image) or "\x00" in question:
         raise HTTPException(422, "请输入有效消息")
     cid = data.conversation_id or uuid4()
     turns = chat_query("""
@@ -319,17 +400,26 @@ def send_chat(data: ChatInput):
         raise HTTPException(404, "对话不存在")
     messages = []
     for turn in reversed(turns):
+        if not turn["question"]:
+            continue
         messages.extend([{"role": "user", "content": turn["question"]},
                          {"role": "assistant", "content": turn["reply"]}])
-    messages.append({"role": "user", "content": question})
+    content = question
+    if image:
+        question = question or "请描述这张图片，并提取其中清晰可见的文字。"
+        content = [
+            {"type": "text", "text": question},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data.image}},
+        ]
+    messages.append({"role": "user", "content": content})
     reply = deepseek(messages)
     number = turns[0]["turn_no"] + 1 if turns else 1
     saved = chat_query("""
-        INSERT INTO chat_turns (conversation_id, turn_no, question, reply)
-        SELECT %s, %s, %s, %s
+        INSERT INTO chat_turns (conversation_id, turn_no, question, reply, image)
+        SELECT %s, %s, %s, %s, %s
         WHERE %s OR EXISTS (SELECT 1 FROM chat_turns WHERE conversation_id = %s AND turn_no = 1)
-        RETURNING *
-    """, (cid, number, question, reply, number == 1, cid), lock_id=cid)
+        RETURNING conversation_id, turn_no, question, reply, created_at, image IS NOT NULL AS has_image
+    """, (cid, number, question, reply, image, number == 1, cid), lock_id=cid)
     if not saved:
         raise HTTPException(409, "该对话已被清除，消息未保存")
     return saved[0]

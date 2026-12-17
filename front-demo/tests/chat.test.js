@@ -13,11 +13,7 @@ test('shared chat restores history, sends a follow-up and retains failed drafts'
   const turns = [{ turn_no: 1, question: '你好', reply: '你好呀', conversation_id: 'abc', created_at: new Date() }]
   let posted
   globalThis.fetch = async (url, options) => {
-    if (url === '/api/bookmarks') {
-      return Response.json(options?.method === 'POST'
-        ? JSON.parse(options.body)
-        : [{name:'示例', url:'https://example.org/'}])
-    }
+    if (url === '/api/chat/abc/3/image') return new Response('photo', {headers:{'Content-Type':'image/jpeg'}})
     if (options?.method === 'DELETE') {
       assert.equal(url, '/api/chat/abc')
       turns.length = 0
@@ -27,8 +23,9 @@ test('shared chat restores history, sends a follow-up and retains failed drafts'
     if (options) {
       posted = JSON.parse(options.body)
       if (posted.message === '失败') return Response.json({detail:'余额不足'}, {status:502})
-      turns.push({...turns[0], turn_no:2, question:posted.message, reply:'第二条回复'})
-      return Response.json(turns[1])
+      turns.push({...turns[0], turn_no:turns.length+1, question:posted.message,
+        has_image:!!posted.image, reply:posted.message ? '第二条回复' : ''})
+      return Response.json(turns.at(-1))
     }
     return Response.json(url === '/api/chat'
       ? [{...turns.at(-1), title:'你好', preview:'最新消息'}] : turns)
@@ -37,50 +34,96 @@ test('shared chat restores history, sends a follow-up and retains failed drafts'
   t.after(() => document.querySelector('#app').__vue_app__.unmount())
   await wait(10)
   assert.match(document.querySelector('.log').textContent, /你好呀/)
-  const dialog = document.querySelector('.bookmark-dialog')
-  // jsdom does not implement the native dialog methods.
-  dialog.showModal ??= () => { dialog.open = true }
-  dialog.close ??= () => { dialog.open = false }
   for (const menu of ['nav', 'aside']) {
     const entry = document.querySelector(menu + ' a[href="/calculator"]').nextElementSibling
-    entry.click()
-    assert.equal(dialog.open, true)
-    document.querySelector('.close-bookmarks').click()
-    assert.equal(dialog.open, false)
+    assert.equal(entry.getAttribute('href'), '/bookmarks')
   }
-  document.querySelector('nav [title="收藏夹"]').click()
-  assert.equal(document.querySelector('.bookmarks a').textContent, '示例')
-  document.querySelector('.bookmarks button').click()
-  await wait(0)
-  const fields = document.querySelectorAll('.bookmarks input')
-  fields[0].value = '新网站'
-  fields[1].value = 'https://example.com/'
-  for (const field of fields) field.dispatchEvent(new window.Event('input'))
-  document.querySelector('.bookmarks form button').click()
-  await wait(10)
-  const links = document.querySelectorAll('.bookmarks a')
-  assert.equal(links.length, 2)
-  assert.equal(links[0].textContent, '新网站')
-  assert.equal(links[0].href, 'https://example.com/')
-  document.querySelector('.close-bookmarks').click()
+  assert.equal(document.querySelector('.bookmark-dialog'), null)
   const input = document.querySelector('textarea')
+  const mic = document.querySelector('.mic')
+  mic.click()
+  await wait(0)
+  assert.match(document.querySelector('[role=alert]').textContent, /不支持语音输入/)
+  let session
+  window.webkitSpeechRecognition = class {
+    start() { session = this }
+    stop() { this.onend() }
+    abort() { this.onend() }
+  }
+  input.value = '原文'
+  input.dispatchEvent(new window.Event('input'))
+  mic.click()
+  await wait(0)
+  assert.equal(session.lang, 'zh-CN')
+  assert.equal(document.querySelector('.send').disabled, true)
+  session.onresult({resultIndex:0, results:[{isFinal:true, 0:{transcript:'你好'}}]})
+  mic.click()
+  await wait(0)
+  assert.equal(input.value, '原文你好')
+  assert.equal(posted, undefined)
+  mic.click()
+  session.onerror({error:'not-allowed'})
+  await wait(0)
+  assert.match(document.querySelector('[role=alert]').textContent, /麦克风权限/)
+  assert.equal(input.value, '原文你好')
+  mic.click()
+  session.onerror({error:'network'})
+  await wait(0)
+  assert.match(document.querySelector('[role=alert]').textContent, /Win \+ H/)
+  window.webkitSpeechRecognition.available = async () => 'downloadable'
+  window.webkitSpeechRecognition.install = async options => options.langs[0] === 'zh-CN'
+  mic.click()
+  session.onerror({error:'network'})
+  await wait(0)
+  document.querySelector('.voice-pack button').click()
+  await wait(0)
+  mic.click()
+  assert.equal(session.processLocally, true)
+  session.onresult({resultIndex:0, results:[{isFinal:true, 0:{transcript:'离线'}}]})
+  session.onend()
+  await wait(0)
+  assert.equal(input.value, '原文你好离线')
+  assert.equal(posted, undefined)
   async function send(value) {
     input.value = value
     input.dispatchEvent(new window.Event('input'))
     await wait(0)
-    document.querySelector('footer button').click()
+    document.querySelector('.send').click()
     await wait(10)
   }
   await send('继续')
   assert.deepEqual(posted, {conversation_id:'abc', message:'继续'})
   assert.match(document.querySelector('.log').textContent, /第二条回复/)
+  globalThis.createImageBitmap = async () => ({ width: 2000, height: 1000, close() {} })
+  window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, drawImage() {} })
+  window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,/9j/4P/Z'
+  async function pasteImage() {
+    const event = new window.Event('paste')
+    Object.defineProperty(event, 'clipboardData', {value:{files:[{type:'image/png', size:128}]}})
+    input.dispatchEvent(event)
+    await wait(0)
+  }
+  await pasteImage()
+  assert.ok(document.querySelector('.photo-preview img'))
+  document.querySelector('.photo-preview button').click()
+  await wait(0)
+  assert.equal(document.querySelector('.photo-preview'), null)
+  await pasteImage()
+  await send('')
+  assert.equal(posted.image, '/9j/4P/Z')
+  assert.equal(document.querySelector('.message-photo').getAttribute('src'), '/api/chat/abc/3/image')
+  document.querySelector('.reuse-photo').click()
+  await wait(10)
+  assert.match(document.querySelector('.photo-preview').textContent, /DeepSeek 分析/)
   await send('失败')
+  assert.equal(posted.image, '/9j/4P/Z')
+  assert.ok(document.querySelector('.photo-preview img'))
   assert.equal(input.value, '失败')
   assert.equal(document.querySelector('[role=alert]').textContent, '余额不足')
   const clear = document.querySelector('.clear-chat')
   window.confirm = () => false
   clear.click()
-  assert.equal(turns.length, 2)
+  assert.equal(turns.length, 3)
   window.confirm = () => true
   clear.click()
   await wait(10)

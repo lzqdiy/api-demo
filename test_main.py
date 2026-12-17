@@ -137,6 +137,58 @@ def test_shared_chat(monkeypatch):
             conn.execute("DELETE FROM chat_turns WHERE conversation_id = %s", (cid,))
 
 
+@pytest.mark.parametrize("image", ["", "invalid", "aGVsbG8=", "a" * 2800001])
+def test_invalid_chat_image(image):
+    assert client.post("/api/chat", json={"image": image}).status_code == 422
+
+
+def test_shared_chat_image(monkeypatch):
+    import os
+    import main
+    import base64
+    import json
+    from io import BytesIO
+
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    monkeypatch.setenv("DATABASE_URL", url)
+    calls = []
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
+
+    def mock_vision(request, timeout):
+        calls.append(json.loads(request.data))
+        return BytesIO(b'{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}')
+
+    monkeypatch.setattr(main, "urlopen", mock_vision)
+    a, b = TestClient(app), TestClient(app)
+    raw = b"\xff\xd8\xff\xe0test\xff\xd9"
+    image = base64.b64encode(raw).decode()
+    turn = a.post("/api/chat", json={"image": image}).json()
+    cid = turn["conversation_id"]
+    path = f"/api/chat/{cid}"
+    try:
+        assert turn["reply"] == "OK" and turn["has_image"]
+        assert calls[0]["model"] == "deepseek-flash"
+        assert calls[0]["messages"][0]["content"][0]["text"] == turn["question"]
+        part = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}
+        assert calls[0]["messages"][0]["content"][1] == part
+        assert b.get(path).json() == [turn]
+        assert b.get(path + "/1/image").content == raw
+        data = {"conversation_id": cid, "image": image, "message": "hello"}
+        assert b.post("/api/chat", json=data).json()["has_image"]
+        assert calls[1]["messages"][-1]["content"] == [{"type": "text", "text": "hello"}, part]
+        assert calls[1]["messages"][0]["content"] == turn["question"]
+        assert b.post("/api/chat", json={"conversation_id": cid, "message": "next"}).status_code == 200
+        assert calls[-1]["model"] == "deepseek-v4-flash"
+        assert image not in json.dumps(calls[-1])
+        assert a.get(path + "/2/image").content == raw
+    finally:
+        a.delete(path)
+    assert b.get(path + "/1/image").status_code == 404
+
+
 def test_avatar_validation():
     assert client.put("/api/avatars/other", json={"image": None}).status_code == 422
     for image in ["not-base64", "aGVsbG8=", "a" * 120001]:
@@ -183,14 +235,27 @@ def test_bookmark_persistence(monkeypatch):
     first, other = TestClient(app), TestClient(app)
     site = f"https://{uuid4().hex}.example.org/"
     data = {"name": "Original", "url": site}
-    assert first.post("/api/bookmarks", json=data).json() == data
+    base = "/api/bookmarks"
+    saved = first.post(base, json=data).json()
+    item = f"{base}/{saved['id']}"
+    second = f"https://{uuid4().hex}.example.org/"
+    changed = f"https://{uuid4().hex}.example.org/"
     try:
-        assert data in other.get("/api/bookmarks").json()
+        assert saved in other.get(base).json()
         data["name"] = "Updated"
-        assert other.post("/api/bookmarks", json=data).json() == data
-        for browser in (first, other):
-            rows = browser.get("/api/bookmarks").json()
-            assert [row for row in rows if row["url"] == site] == [data]
+        assert other.post(base, json=data).json() == dict(data, id=saved["id"])
+        neighbor = other.post(base, json={"name": "Second", "url": second}).json()
+        assert first.put(item, json=neighbor).status_code == 409
+        assert first.put(item, json={"name": " ", "url": changed}).status_code == 422
+        edited = {"name": "Edited", "url": changed}
+        updated = first.put(item, json=edited).json()
+        assert updated == dict(edited, id=saved["id"])
+        assert other.get(base).json()[:2] == [neighbor, updated]
+        assert other.post(f"{item}/swap/{neighbor['id']}").status_code == 200
+        assert first.get(base).json()[:2] == [updated, neighbor]
+        assert other.delete(item).status_code == 200
+        assert updated not in first.get(base).json()
+        assert first.delete(item).status_code == 404
     finally:
         with psycopg.connect(url) as conn:
-            conn.execute("DELETE FROM shared_bookmarks WHERE url = %s", (site,))
+            conn.execute("DELETE FROM shared_bookmarks WHERE url IN (%s, %s, %s)", (site, second, changed))

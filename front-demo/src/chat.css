@@ -16,9 +16,6 @@ nav .avatar,.empty .avatar{align-self:center}
 .empty .avatar-image{width:72px;height:72px;border-radius:14px}
 .empty .bot{background:none}
 .mobile-calc + .mobile-calc{margin-top:1px}
-.bookmark-dialog{width:min(390px,92vw);padding:6px;border:0;border-radius:12px;background:#ededf0;color:inherit}
-.bookmark-dialog::backdrop{background:#15192255}
-.close-bookmarks{display:block;margin:0 auto;padding:10px 24px}
 .portrait{background:linear-gradient(150deg,transparent 58%,#283b4e 59% 71%,#49637a 72%),linear-gradient(30deg,#985438 40%,transparent 41%),radial-gradient(circle at 60% 36%,#fff6cb 0 11%,transparent 12%),linear-gradient(#85abd3,#ffb468 55%)}
 .bot{background:white;color:#426eff}
 aside{width:clamp(240px,24vw,320px);background:#ededf0;overflow:auto;border-right:1px solid #ddd;scrollbar-width:thin}
@@ -62,6 +59,16 @@ textarea{resize:none;width:100%;height:clamp(62px,11vh,155px);outline:none;font-
 footer div{display:flex;align-items:center;justify-content:space-between}
 footer button{background:#07b565;color:white;padding:7px 26px;border-radius:5px}
 footer button:disabled{background:#f0f0f0;color:#62937a}
+footer .mic,footer .upload{display:grid;place-items:center;padding:0;width:40px;height:38px;background:#e7f6ee;color:#08764b;margin-right:8px}
+footer .upload{margin-left:auto}
+footer .photo-preview{grid-column:1/-1;gap:10px;margin-bottom:6px;font-size:13px;color:#626369;justify-content:flex-start}
+.photo-preview img{width:64px;height:64px;object-fit:contain;border-radius:6px}
+.photo-preview button{padding:0;width:32px;height:32px;flex:none;font-size:22px;color:#444;background:#eee}
+.message-photo{display:block;width:min(240px,50vw);height:170px;object-fit:contain;border-radius:5px}
+.reuse-photo{display:block;margin-top:6px;padding:4px 8px;background:#ffffffa8;color:#165939;border-radius:5px;font-size:13px}
+footer .mic[aria-pressed=true]{background:#ba3545;color:white}
+footer .listening{color:#08764b;font-size:13px}
+footer p.voice-pack{max-height:none}
 .back,.mobile-calc{display:none}
 @media(max-width:760px),(max-height:500px) and (max-width:1000px){
  nav,aside,.drawer section{display:none}
