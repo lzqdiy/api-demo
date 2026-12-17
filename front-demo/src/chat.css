@@ -15,7 +15,10 @@ nav .avatar,.empty .avatar{align-self:center}
 .avatar:hover{outline:2px solid #07b565}
 .empty .avatar-image{width:72px;height:72px;border-radius:14px}
 .empty .bot{background:none}
-.avatar-settings + .mobile-calc{margin-top:1px}
+.mobile-calc + .mobile-calc{margin-top:1px}
+.bookmark-dialog{width:min(390px,92vw);padding:6px;border:0;border-radius:12px;background:#ededf0;color:inherit}
+.bookmark-dialog::backdrop{background:#15192255}
+.close-bookmarks{display:block;margin:0 auto;padding:10px 24px}
 .portrait{background:linear-gradient(150deg,transparent 58%,#283b4e 59% 71%,#49637a 72%),linear-gradient(30deg,#985438 40%,transparent 41%),radial-gradient(circle at 60% 36%,#fff6cb 0 11%,transparent 12%),linear-gradient(#85abd3,#ffb468 55%)}
 .bot{background:white;color:#426eff}
 aside{width:clamp(240px,24vw,320px);background:#ededf0;overflow:auto;border-right:1px solid #ddd;scrollbar-width:thin}

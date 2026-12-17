@@ -141,3 +141,56 @@ def test_avatar_validation():
     assert client.put("/api/avatars/other", json={"image": None}).status_code == 422
     for image in ["not-base64", "aGVsbG8=", "a" * 120001]:
         assert client.put("/api/avatars/user", json={"image": image}).status_code == 422
+
+
+def test_bookmark_validation_and_storage_error(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    browser = TestClient(app)
+    assert browser.get("/api/bookmarks").status_code == 503
+    for name, url in [("   ", "https://example.org"), ("test", "javascript:alert(1)")]:
+        assert browser.post("/api/bookmarks", json={"name": name, "url": url}).status_code == 422
+    data = {"name": "Example", "url": "https://example.org"}
+    assert browser.post("/api/bookmarks", json=data).status_code == 503
+    assert "bookmarks_id" not in browser.cookies
+
+
+def test_bookmarks_ignore_browser_cookie(monkeypatch):
+    import main
+    from unittest.mock import Mock
+
+    item = {"name": "Example", "url": "https://example.org/"}
+    storage = Mock(side_effect=[item, [item]])
+    monkeypatch.setattr(main, "query", storage)
+    first, other = TestClient(app), TestClient(app)
+    first.cookies.set("bookmarks_id", "12345678-1234-1234-1234-123456789012")
+    saved = first.post("/api/bookmarks", json=item)
+    assert saved.json() == item
+    assert "set-cookie" not in saved.headers
+    assert other.get("/api/bookmarks").json() == [item]
+    assert storage.call_args_list[0].args[1] == (item["name"], item["url"])
+    assert storage.call_args_list[1].args[1] == ()
+
+
+def test_bookmark_persistence(monkeypatch):
+    import os
+    import psycopg
+    from uuid import uuid4
+
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    monkeypatch.setenv("DATABASE_URL", url)
+    first, other = TestClient(app), TestClient(app)
+    site = f"https://{uuid4().hex}.example.org/"
+    data = {"name": "Original", "url": site}
+    assert first.post("/api/bookmarks", json=data).json() == data
+    try:
+        assert data in other.get("/api/bookmarks").json()
+        data["name"] = "Updated"
+        assert other.post("/api/bookmarks", json=data).json() == data
+        for browser in (first, other):
+            rows = browser.get("/api/bookmarks").json()
+            assert [row for row in rows if row["url"] == site] == [data]
+    finally:
+        with psycopg.connect(url) as conn:
+            conn.execute("DELETE FROM shared_bookmarks WHERE url = %s", (site,))

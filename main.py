@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import psycopg
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, HttpUrl, StrictInt
 from psycopg.rows import dict_row
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -63,16 +63,39 @@ def initialize(url: str):
         """)
 
 
-def query(sql, params):
+@lru_cache(maxsize=1)
+def initialize_bookmarks(url: str):
+    with psycopg.connect(url, connect_timeout=4) as conn:
+        # Serialize first use across workers and leave the legacy table intact.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('shared_bookmarks'))")
+        if conn.execute("SELECT to_regclass('shared_bookmarks')").fetchone()[0]:
+            return
+        conn.execute("""
+            CREATE TABLE shared_bookmarks (
+                name text NOT NULL,
+                url text PRIMARY KEY,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        if conn.execute("SELECT to_regclass('bookmarks')").fetchone()[0]:
+            conn.execute("""
+                INSERT INTO shared_bookmarks (name, url, updated_at)
+                SELECT DISTINCT ON (url) name, url, updated_at FROM bookmarks
+                ORDER BY url, updated_at DESC, browser_id
+            """)
+
+
+def query(sql, params, *, setup=initialize, many=False):
     url = os.getenv("DATABASE_URL")
     if not url:
         raise HTTPException(503, "Database not configured")
     try:
-        initialize(url)
+        setup(url)
         with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as conn:
-            return conn.execute(sql, params).fetchone()
+            cursor = conn.execute(sql, params)
+            return cursor.fetchall() if many else cursor.fetchone()
     except psycopg.Error:
-        raise HTTPException(503, "Calculation storage unavailable") from None
+        raise HTTPException(503, "Database unavailable") from None
 
 
 def browser_id(request: Request):
@@ -114,6 +137,33 @@ def save_addition(values: Operands, request: Request, response: Response):
                         httponly=True, samesite="lax", secure=request.url.scheme == "https")
     response.headers["Cache-Control"] = "private, no-store"
     return saved
+
+
+class BookmarkInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    url: HttpUrl
+
+
+@app.get("/api/bookmarks")
+def bookmarks(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return query("""
+        SELECT name, url FROM shared_bookmarks
+        ORDER BY updated_at DESC, url
+    """, (), setup=initialize_bookmarks, many=True)
+
+
+@app.post("/api/bookmarks")
+def save_bookmark(data: BookmarkInput):
+    name = data.name.strip()
+    if not name or "\x00" in name:
+        raise HTTPException(422, "Invalid website name")
+    return query("""
+        INSERT INTO shared_bookmarks (name, url) VALUES (%s, %s)
+        ON CONFLICT (url) DO UPDATE SET
+            name = EXCLUDED.name, updated_at = now()
+        RETURNING name, url
+    """, (name, str(data.url)), setup=initialize_bookmarks)
 
 
 class ChatInput(BaseModel):
