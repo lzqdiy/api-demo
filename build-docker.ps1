@@ -4,7 +4,7 @@ Push-Location $PSScriptRoot
 try {
     $python = '.\.venv\Scripts\python.exe'
     if (Test-Path $python) {
-        & $python -m pytest -q -p no:cacheprovider test_main.py
+        & $python -m pytest -q -p no:cacheprovider test_main.py test_auth.py
         if ($LASTEXITCODE) { throw 'Tests failed. Build stopped.' }
     }
     $docker = Get-Command docker.exe -ErrorAction SilentlyContinue

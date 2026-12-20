@@ -1,4 +1,5 @@
 <script setup>
+import { request } from './auth.js'
 import { computed, ref } from 'vue'
 import Avatar from './Avatar.vue'
 
@@ -52,7 +53,7 @@ async function prepare() {
 async function save() {
   busy.value = true
   try {
-    const response = await fetch('/api/avatars/' + role.value, {
+    const response = await request('/api/avatars/' + role.value, {
       method:'PUT', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({image: preview.value ? preview.value.split(',')[1] : null})
     })

@@ -1,4 +1,6 @@
 <script setup>
+import { request } from './auth.js'
+defineEmits(['logout'])
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { evaluate, format, transform } from './calculator.js'
 
@@ -19,7 +21,7 @@ let saves = Promise.resolve()
 
 async function restore() {
   try {
-    const response = await fetch('/calculations/last', { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+    const response = await request('/calculations/last', { cache: 'no-store', signal: AbortSignal.timeout(8000) })
     if (!response.ok) throw Error()
     const last = await response.json()
     if (last && !touched) {
@@ -36,7 +38,7 @@ function save(formula, value) {
   // Keep writes in order even when the user calculates faster than the network.
   saves = saves.then(async () => {
     try {
-      const response = await fetch('/calculations', {
+      const response = await request('/calculations', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ formula, result: value }), signal: AbortSignal.timeout(8000),
       })
@@ -137,6 +139,7 @@ onUnmounted(() => window.removeEventListener('keydown', keyboard))
   <main class="calculator">
     <div class="top">
       <a class="return-chat" href="/"><span aria-hidden="true">←</span> 返回聊天</a>
+      <button class="signout" @click="$emit('logout')">退出登录</button>
       <h1>计算器</h1>
     </div>
     <div class="screen">
@@ -160,6 +163,7 @@ onUnmounted(() => window.removeEventListener('keydown', keyboard))
 
 <style scoped>
 .calculator { width: min(100%, 418px); padding: clamp(16px, 4vw, 26px) }
+.top { flex-wrap: wrap; gap: 6px }
 .top, .status { display: flex; align-items: center; justify-content: space-between }
 .return-chat { margin: 0 }
 h1 { font-size: 21px }

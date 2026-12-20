@@ -1,9 +1,12 @@
 <script setup>
+import { request as apiFetch, user } from './auth.js'
+defineEmits(['logout'])
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import Avatar from './Avatar.vue'
 import AvatarEditor from './AvatarEditor.vue'
 
 const avatarEditor = ref()
+const isAdmin = computed(() => user.value?.role === 'admin')
 const images = ref({user:'', bot:''})
 let revision = 0
 function showAvatar(role, version) {
@@ -88,12 +91,12 @@ async function reusePhoto(turn) {
   const request = ++photoRequest
   processing.value = true
   try {
-    const response = await fetch(imageUrl(turn), { signal: AbortSignal.timeout(15000) })
+    const response = await apiFetch(imageUrl(turn), { signal: AbortSignal.timeout(15000) })
     if (!response.ok) throw new Error()
     const file = await response.blob()
     if (request !== photoRequest) return
     await choosePhoto(file)
-    if (active.value === turn.conversation_id) editor.value.focus()
+    if (active.value === turn.conversation_id) editor.value?.focus()
   } catch {
     if (request === photoRequest) error.value = '无法读取这张图片，请重新上传。'
   } finally {
@@ -222,7 +225,7 @@ const date = value => {
 }
 async function api(path = '', options) {
   const before = revision
-  const response = await fetch('/api/chat' + path, options)
+  const response = await apiFetch('/api/chat' + path, options)
   const body = await response.json()
   if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '请求失败')
   if (!path && !options && before === revision) {
@@ -318,7 +321,7 @@ function select(cid) {
   drawer.value = false
   loading.value = true
   sync()
-  editor.value.focus()
+  editor.value?.focus()
 }
 async function send() {
   const message = draft.value.trim()
@@ -345,7 +348,7 @@ async function send() {
     pending.value = null
     bottom()
     sync()
-    editor.value.focus()
+    editor.value?.focus()
   }
 }
 function keydown(e) {
@@ -364,10 +367,16 @@ function keydown(e) {
       <path d="M7 25Q13 24 18 29T30 34Q14 39 7 25" fill="white"/>
       <circle cx="14" cy="21" r="1.6" fill="white"/>
     </symbol>
+    <symbol id="users-icon" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="9" cy="7.5" r="3.5"/>
+        <path d="M2.5 20v-1.5a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5V20M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14a5 5 0 0 1 3.5 4.8V20"/>
+      </g>
+    </symbol>
     <symbol id="bubble" viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a10 8.5 0 0 0-7 14.6L4 22l5-2.4A10 8.5 0 1 0 12 3"/></symbol>
   </svg>
   <nav>
-    <button class="avatar" title="更换头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
+    <button class="avatar" :disabled="!isAdmin" title="更换头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
     <button class="chat-icon" title="聊天" @click="drawer = !drawer"><svg><use href="#bubble"/></svg></button>
     <a href="/calculator" title="计算器"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M7 7h10M7 12h2m2 0h2m2 0h2M7 17h2m2 0h2m2 0h2"/></svg></a>
     <a title="收藏夹" aria-label="收藏夹" href="/bookmarks">
@@ -375,6 +384,10 @@ function keydown(e) {
         <path d="M5 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v18l-7-5-7 5z"/>
       </svg>
     </a>
+    <a v-if="isAdmin" class="manage" href="/users" title="用户管理" aria-label="用户管理">
+      <svg aria-hidden="true"><use href="#users-icon"/></svg>
+    </a>
+    <button class="logout" :title="user.username + ' · 退出登录'" @click="$emit('logout')">退出</button>
     <button class="menu" title="显示或隐藏会话" @click="drawer = !drawer">☰</button>
   </nav>
   <aside>
@@ -391,27 +404,31 @@ function keydown(e) {
       <span><time>{{ date(t.created_at) }}</time>{{ t.title }}<small>{{ t.preview }}</small></span>
     </button>
     <p v-if="search && !filtered.length">没有匹配的会话</p>
-    <button class="mobile-calc avatar-settings" @click="avatarEditor.open('user')">更换头像 <span>›</span></button>
+    <a v-if="isAdmin" class="mobile-calc manage" href="/users" aria-label="用户管理">
+      <svg aria-hidden="true"><use href="#users-icon"/></svg><span aria-hidden="true">›</span>
+    </a>
+    <button v-if="isAdmin" class="mobile-calc avatar-settings" @click="avatarEditor.open('user')">更换头像 <span>›</span></button>
     <a class="mobile-calc" href="/calculator">计算器 <span>›</span></a>
     <a class="mobile-calc" href="/bookmarks">收藏夹 <span>›</span></a>
+    <button class="mobile-calc" @click="$emit('logout')">退出登录 · {{ user.username }}</button>
   </aside>
   <section>
     <header><button @click="drawer = !drawer" title="会话列表">☰</button>DeepSeek <small>共享聊天</small>
-      <button v-if="active" class="clear-chat" :disabled="loading || !!pending || clearing" @click="clearHistory">{{ clearing ? '清除中…' : '清除聊天记录' }}</button>
+      <button v-if="active && isAdmin" class="clear-chat" :disabled="loading || !!pending || clearing" @click="clearHistory">{{ clearing ? '清除中…' : '清除聊天记录' }}</button>
       <button class="new" title="新建对话" @click="select(null)" :disabled="!!pending || clearing">＋</button>
     </header>
     <div class="log" ref="log" aria-live="polite">
       <div class="empty" v-if="!turns.length && !pending">
-        <button class="avatar" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button>
+        <button class="avatar" :disabled="!isAdmin" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button>
         <strong>{{ loading ? '正在加载…' : '你好，我是 DeepSeek' }}</strong>
         <small>所有浏览器均可查看和继续这里的对话</small>
       </div>
       <template v-for="t in turns" :key="t.turn_no">
         <time>{{ date(t.created_at) }}</time>
-        <article class="mine"><button class="avatar" title="更换我的头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
+        <article class="mine"><button class="avatar" :disabled="!isAdmin" title="更换我的头像" @click="avatarEditor.open('user')"><Avatar :src="images.user"/></button>
           <div><a v-if="t.has_image" :href="imageUrl(t)" target="_blank" rel="noopener"><img class="message-photo" loading="lazy" :src="imageUrl(t)" alt="查看聊天图片"></a>{{ t.question }}<button v-if="t.has_image" class="reuse-photo" :disabled="!!pending || processing || clearing || loading" @click="reusePhoto(t)">引用图片</button></div>
         </article>
-        <article v-if="t.reply"><button class="avatar" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button><div>{{ t.reply }}</div></article>
+        <article v-if="t.reply"><button class="avatar" :disabled="!isAdmin" title="更换 DeepSeek 头像" @click="avatarEditor.open('bot')"><Avatar role-name="bot" :src="images.bot"/></button><div>{{ t.reply }}</div></article>
       </template>
       <template v-if="pending">
         <article class="mine"><Avatar :src="images.user"/><div><img v-if="photo" class="message-photo" :src="photo" alt="正在发送的图片">{{ pending.message || '正在上传图片…' }}</div></article>

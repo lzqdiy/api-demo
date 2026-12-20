@@ -19,11 +19,11 @@ FROM base AS test
 RUN --mount=type=bind,target=/src \
     if [ "$OFFLINE" = 1 ]; then export PIP_NO_INDEX=1 PIP_FIND_LINKS=/src/.wheels; fi && \
     python -m pip install --no-cache-dir pytest==9.2.0 httpx==0.29.0
-COPY main.py test_main.py ./
+COPY main.py auth.py test_auth.py test_main.py ./
 RUN python -m pytest -q
 
 FROM base AS runtime
-COPY --from=test /app/main.py .
+COPY --from=test /app/main.py /app/auth.py ./
 COPY --from=frontend /ui/dist ./front-demo/dist
 USER 10001:10001
 EXPOSE 8000

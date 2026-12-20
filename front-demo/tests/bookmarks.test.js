@@ -12,6 +12,7 @@ test('bookmark page loads, adds, edits, sorts and deletes shared sites', async t
   }
   const sites = [{id:1, name:'示例', url:'https://example.org/'}]
   globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return Response.json({username:'test', role:'admin'})
     if (url === '/api/bookmarks') {
       if (options?.method !== 'POST') return Response.json(sites)
       sites.unshift({id:2, ...JSON.parse(options.body)})
@@ -36,7 +37,7 @@ test('bookmark page loads, adds, edits, sorts and deletes shared sites', async t
   assert.equal(document.querySelector('main .return-chat').getAttribute('href'), '/')
   assert.equal(document.querySelector('h1').textContent, '共享收藏夹')
   assert.equal(document.querySelector('.site a').firstChild.textContent, '示例')
-  document.querySelector('.bookmarks button').click()
+  document.querySelector('.bookmarks .heading button').click()
   await wait(0)
   const fields = document.querySelectorAll('.bookmarks input')
   fields[0].value = '新网站'

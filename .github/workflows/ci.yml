@@ -30,7 +30,10 @@ jobs:
         run: |
           export POSTGRES_PASSWORD=$(openssl rand -hex 24)
           docker compose -p calc-ci up -d --wait db
+          export TEST_PASSWORD=$(openssl rand -hex 20)
+          export INITIAL_ADMIN_PASSWORD="$TEST_PASSWORD"
           docker run -d --name api-ci --network calc-ci_default \
+            -e INITIAL_ADMIN_USERNAME=ci -e INITIAL_ADMIN_PASSWORD \
             -e DATABASE_URL="postgresql://calculator:$POSTGRES_PASSWORD@db:5432/calculator" \
             -p 127.0.0.1:8002:8000 api-demo:ci
           curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 \
@@ -59,15 +62,37 @@ jobs:
                   assert response.read()
           print("PASS Vue homepage and assets")
           from urllib.request import build_opener, HTTPCookieProcessor, Request
-          client = build_opener(HTTPCookieProcessor())
+          from http.cookiejar import CookieJar
+          jar = CookieJar()
+          client = build_opener(HTTPCookieProcessor(jar))
           base = "http://127.0.0.1:8002"
+          import os
+          client.addheaders = [("X-App-Request", "1")]
+          credentials = json.dumps(dict(username="ci", password=os.environ["TEST_PASSWORD"])).encode()
+          with client.open(Request(base + "/api/auth/login", data=credentials, headers={"Content-Type":"application/json"})) as response:
+              assert json.load(response)["role"] == "admin"
+          with client.open(base + "/api/auth/me") as response:
+              assert json.load(response)["username"] == "ci"
+          with client.open(base + "/calculations/last") as response:
+              assert json.load(response) is None
           req = Request(base + "/add", data=b'{"a":7,"b":-7}', headers={"Content-Type":"application/json"})
           with client.open(req, timeout=10) as response:
               assert json.load(response)["result"] == 0
           with client.open(base + "/calculations/last", timeout=5) as response:
               assert json.load(response) == {"a":7,"b":-7,"formula":"7 + (-7)","result":0}
-          with urlopen(base + "/calculations/last", timeout=5) as response:
+          from urllib.error import HTTPError
+          session = next(c.value for c in jar if c.name == "session")
+          replay = Request(base + "/calculations/last", headers={"Cookie": "session=" + session})
+          with urlopen(replay) as response:
               assert json.load(response) is None
+          with client.open(base + "/api/auth/logout", data=b"") as response:
+              assert json.load(response)["ok"]
+          try:
+              urlopen(replay)
+          except HTTPError as e:
+              assert e.code == 401
+          else:
+              raise AssertionError("Expected authentication after logout")
           print("PASS PostgreSQL save, restore and isolation")
           PY
 

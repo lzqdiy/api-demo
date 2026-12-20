@@ -98,3 +98,5 @@ footer p.voice-pack{max-height:none}
  .empty{gap:4px;font-size:16px}
  footer{padding-block:5px}
 }
+
+.manage:hover,.manage:focus-visible{color:#08795b}

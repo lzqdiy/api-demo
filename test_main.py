@@ -5,6 +5,13 @@ from main import app
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def authorized(monkeypatch):
+    import auth
+    monkeypatch.setitem(app.dependency_overrides, auth.current_user,
+                        lambda: {"username": "tester", "role": "admin"})
+
+
 def test_hello():
     response = client.get("/hello")
     assert response.status_code == 200

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-test('Calculator keypad, keyboard and persistence through Vite', async t => {
+test('Calculator keypad, keyboard and persistence', async t => {
   const { preview } = await import('vite')
   const server = await preview({ preview: { port: 0 } })
   t.after(() => server.close())
@@ -17,10 +17,33 @@ test('Calculator keypad, keyboard and persistence through Vite', async t => {
   const request = globalThis.fetch
   const calls = []
   let cookie = ''
+  const login = process.env.TEST_USERNAME
+  let saved = null
+  let session = ''
+  if (login) {
+    const response = await request(new URL('/api/auth/login', url), {
+      method:'POST', headers:{'Content-Type':'application/json','X-App-Request':'1'},
+      body: JSON.stringify({username:login,password:process.env.TEST_PASSWORD})
+    })
+    assert.equal(response.status, 200)
+    session = response.headers.get('set-cookie').split(';')[0]
+    t.after(() => request(new URL('/api/auth/logout', url), {
+      method:'POST', headers:{cookie:session,'X-App-Request':'1'}
+    }))
+  }
   globalThis.fetch = async (path, options) => {
-    calls.push(path)
+    if (path === '/api/auth/me' && !login) return Response.json({username:'test', role:'user'})
+    if (path !== '/api/auth/me') calls.push(path)
+    if (!login) {
+      if (path === '/calculations') {
+        assert.equal(options.headers['X-App-Request'], '1')
+        saved = JSON.parse(options.body)
+        cookie = 'calculator_id=test'
+      }
+      return Response.json(saved)
+    }
     const response = await request(new URL(path, url), {
-      ...options, headers: { ...options.headers, cookie },
+      ...options, headers: { ...options.headers, cookie: [session, cookie].filter(Boolean).join('; ') },
     })
     const updated = response.headers.get('set-cookie')
     if (updated) cookie = updated.split(';')[0]
@@ -35,6 +58,7 @@ test('Calculator keypad, keyboard and persistence through Vite', async t => {
     return output()
   }
   await import('../dist' + script)
+  for (let i = 0; !document.querySelector('output') && i < 100; i++) await wait(50)
   assert.equal(document.querySelector('a.return-chat').href, url)
   assert.equal(await sequence('2', '+', '3', '×', '4'), '14')
   assert.equal(await sequence('AC', '(', '2', '+', '3', ')', '×', '4'), '20')
@@ -60,6 +84,7 @@ test('Calculator keypad, keyboard and persistence through Vite', async t => {
   document.querySelector('#app').__vue_app__.unmount()
   document.body.innerHTML = '<div id="app"></div>'
   await import('../dist' + script + '?reopen')
+  for (let i = 0; !document.querySelector('output') && i < 100; i++) await wait(50)
   for (let i = 0; output() !== '3.5' && i < 100; i++) await wait(100)
   assert.equal(output(), '3.5')
   assert.match(document.querySelector('.formula').textContent, /12÷4\+0.5 =/)

@@ -1,4 +1,6 @@
 <script setup>
+import { request } from './auth.js'
+defineEmits(['logout'])
 import { onMounted, ref } from 'vue'
 
 const items = ref([])
@@ -13,7 +15,7 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const response = await fetch('/api/bookmarks', { signal: AbortSignal.timeout(10000) })
+    const response = await request('/api/bookmarks', { signal: AbortSignal.timeout(10000) })
     if (!response.ok) throw new Error()
     items.value = await response.json()
   } catch {
@@ -37,7 +39,7 @@ async function change(path, method, body) {
   busy.value = true
   error.value = ''
   try {
-    const response = await fetch('/api/bookmarks' + path, {
+    const response = await request('/api/bookmarks' + path, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: JSON.stringify(body),
@@ -86,6 +88,7 @@ function remove(item) {
 <template>
   <main class="bookmarks">
     <a class="return-chat" href="/"><span aria-hidden="true">←</span> 返回聊天</a>
+      <button class="signout" @click="$emit('logout')">退出登录</button>
     <div class="heading">
       <header>
         <svg viewBox="0 0 56 56" aria-hidden="true">

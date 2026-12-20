@@ -13,6 +13,7 @@ test('shared chat restores history, sends a follow-up and retains failed drafts'
   const turns = [{ turn_no: 1, question: '你好', reply: '你好呀', conversation_id: 'abc', created_at: new Date() }]
   let posted
   globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return Response.json({username:'test', role:'admin'})
     if (url === '/api/chat/abc/3/image') return new Response('photo', {headers:{'Content-Type':'image/jpeg'}})
     if (options?.method === 'DELETE') {
       assert.equal(url, '/api/chat/abc')
@@ -39,6 +40,13 @@ test('shared chat restores history, sends a follow-up and retains failed drafts'
     assert.equal(entry.getAttribute('href'), '/bookmarks')
   }
   assert.equal(document.querySelector('.bookmark-dialog'), null)
+  for (const menu of ['nav', 'aside']) {
+    const link = document.querySelector(menu + ' a[href="/users"]')
+    assert.equal(link.target, '')
+    assert.equal(link.getAttribute('aria-label'), '用户管理')
+    assert.ok(link.querySelector('svg use[href="#users-icon"]'))
+    if (menu === 'nav') assert.equal(link.title, '用户管理')
+  }
   const input = document.querySelector('textarea')
   const mic = document.querySelector('.mic')
   mic.click()

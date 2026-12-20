@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import os
@@ -11,14 +12,25 @@ from uuid import UUID, uuid4
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request, Response
+import auth
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field, HttpUrl, StrictInt
 from psycopg.rows import dict_row
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 load_dotenv(Path(__file__).with_name(".env"))
-app = FastAPI()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    auth.initialize_admin()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(auth.router)
+protected = APIRouter(dependencies=[Depends(auth.current_user)])
 
 web = Path(__file__).parent / "front-demo" / "dist"
 if (web / "index.html").is_file():
@@ -26,6 +38,7 @@ if (web / "index.html").is_file():
 
     @app.get("/", include_in_schema=False)
     @app.get("/bookmarks", include_in_schema=False)
+    @app.get("/users", include_in_schema=False)
     @app.get("/calculator", include_in_schema=False)
     def homepage():
         return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
@@ -130,7 +143,7 @@ def browser_id(request: Request):
         return None
 
 
-@app.get("/calculations/last")
+@protected.get("/calculations/last")
 def last_calculation(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     key = browser_id(request)
@@ -152,7 +165,7 @@ class CalculatorDisplay(BaseModel):
     result: str = Field(max_length=64, pattern=r"^-?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]{1,3})?$")
 
 
-@app.post("/calculations")
+@protected.post("/calculations")
 def save_display(data: CalculatorDisplay, request: Request, response: Response):
     key = browser_id(request) or uuid4()
     saved = query("""
@@ -167,7 +180,7 @@ def save_display(data: CalculatorDisplay, request: Request, response: Response):
     return saved
 
 
-@app.post("/add")
+@protected.post("/add")
 def save_addition(values: Operands, request: Request, response: Response):
     a, b = values.a, values.b
     result = a + b
@@ -200,7 +213,7 @@ class BookmarkInput(BaseModel):
         return name, str(self.url)
 
 
-@app.get("/api/bookmarks")
+@protected.get("/api/bookmarks")
 def bookmarks(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return query("""
@@ -209,7 +222,7 @@ def bookmarks(response: Response):
     """, (), setup=initialize_bookmarks, many=True)
 
 
-@app.post("/api/bookmarks")
+@protected.post("/api/bookmarks")
 def save_bookmark(data: BookmarkInput):
     return query("""
         INSERT INTO shared_bookmarks (name, url) VALUES (%s, %s)
@@ -226,7 +239,7 @@ def change_bookmark(sql, params):
     return result
 
 
-@app.put("/api/bookmarks/{bookmark_id}")
+@protected.put("/api/bookmarks/{bookmark_id}")
 def edit_bookmark(bookmark_id: int, data: BookmarkInput):
     return change_bookmark("""
         UPDATE shared_bookmarks SET name = %s, url = %s, updated_at = now()
@@ -234,14 +247,14 @@ def edit_bookmark(bookmark_id: int, data: BookmarkInput):
     """, (*data.values(), bookmark_id))
 
 
-@app.delete("/api/bookmarks/{bookmark_id}")
+@protected.delete("/api/bookmarks/{bookmark_id}")
 def delete_bookmark(bookmark_id: int):
     return change_bookmark("""
         DELETE FROM shared_bookmarks WHERE id = %s RETURNING id
     """, (bookmark_id,))
 
 
-@app.post("/api/bookmarks/{bookmark_id}/swap/{other_id}")
+@protected.post("/api/bookmarks/{bookmark_id}/swap/{other_id}")
 def swap_bookmarks(bookmark_id: int, other_id: int):
     return change_bookmark("""
         WITH pair AS (
@@ -307,7 +320,7 @@ class AvatarInput(BaseModel):
     image: str | None = Field(max_length=120000)
 
 
-@app.get("/api/avatars/{role}")
+@protected.get("/api/avatars/{role}")
 def avatar(role: AvatarRole):
     rows = chat_query("SELECT image FROM chat_avatars WHERE role = %s", (role,))
     if not rows:
@@ -316,7 +329,7 @@ def avatar(role: AvatarRole):
                     headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
 
-@app.put("/api/avatars/{role}")
+@protected.put("/api/avatars/{role}", dependencies=[Depends(auth.admin)])
 def update_avatar(role: AvatarRole, data: AvatarInput):
     if data.image is None:
         chat_query("DELETE FROM chat_avatars WHERE role = %s RETURNING role", (role,))
@@ -334,7 +347,7 @@ def update_avatar(role: AvatarRole, data: AvatarInput):
     """, (role, uuid4(), raw))[0]
 
 
-@app.get("/api/chat")
+@protected.get("/api/chat")
 def conversations(response: Response):
     response.headers["Cache-Control"] = "no-store"
     versions = chat_query("SELECT role, version FROM chat_avatars")
@@ -351,7 +364,7 @@ def conversations(response: Response):
     """)
 
 
-@app.get("/api/chat/{conversation_id}")
+@protected.get("/api/chat/{conversation_id}")
 def history(conversation_id: UUID, response: Response, after: int = 0):
     response.headers["Cache-Control"] = "no-store"
     return chat_query("""
@@ -361,7 +374,7 @@ def history(conversation_id: UUID, response: Response, after: int = 0):
     """, (conversation_id, after))
 
 
-@app.get("/api/chat/{conversation_id}/{turn_no}/image")
+@protected.get("/api/chat/{conversation_id}/{turn_no}/image")
 def chat_image(conversation_id: UUID, turn_no: int):
     rows = chat_query("""
         SELECT image FROM chat_turns
@@ -401,7 +414,7 @@ def deepseek(messages):
     raise HTTPException(502, "DeepSeek 未返回完整回复，请缩短问题后重试")
 
 
-@app.delete("/api/chat/{conversation_id}")
+@protected.delete("/api/chat/{conversation_id}", dependencies=[Depends(auth.admin)])
 def clear_chat(conversation_id: UUID):
     return chat_query("""
         WITH removed AS (
@@ -411,7 +424,7 @@ def clear_chat(conversation_id: UUID):
     """, (conversation_id,), lock_id=conversation_id)[0]
 
 
-@app.post("/api/chat")
+@protected.post("/api/chat")
 def send_chat(data: ChatInput):
     question = data.message.strip()
     image = None
@@ -456,3 +469,6 @@ def send_chat(data: ChatInput):
     if not saved:
         raise HTTPException(409, "该对话已被清除，消息未保存")
     return saved[0]
+
+
+app.include_router(protected)
