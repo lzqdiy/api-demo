@@ -187,12 +187,18 @@ def initialize_admin():
                 return
             try:
                 account = NewAccount(username=name, password=password, role="admin")
-            except ValidationError:
-                # Pydantic errors can contain the original password.
-                raise RuntimeError(
-                    "请同时设置 INITIAL_ADMIN_USERNAME（1–64 个非空白字符）和 "
-                    "INITIAL_ADMIN_PASSWORD（12–256 个字符）"
-                ) from None
+            except ValidationError as exc:
+                # Never expose the input values in startup logs.
+                invalid = {e["loc"][0] for e in exc.errors(include_input=False)}
+                problems = []
+                if "username" in invalid:
+                    problems.append("INITIAL_ADMIN_USERNAME " + (
+                        "未设置或为空" if not name else "需要 1–64 个非空白字符"))
+                if "password" in invalid:
+                    problems.append("INITIAL_ADMIN_PASSWORD " + (
+                        "未设置或为空" if not password else "长度不足 12 个字符" if len(password) < 12
+                        else "长度超过 256 个字符"))
+                raise RuntimeError("；".join(problems)) from None
             salt, hashed = password_fields(account)
             result = db.execute("""
                 INSERT INTO app_users (username, salt, password_hash, role)

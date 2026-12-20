@@ -224,6 +224,8 @@ def test_admin_startup_invalid_settings(bootstrap_db, monkeypatch):
     with pytest.raises(RuntimeError) as exc:
         auth.initialize_admin()
     assert "short-test" not in str(exc.value)
+    assert "INITIAL_ADMIN_PASSWORD 长度不足" in str(exc.value)
+    assert "INITIAL_ADMIN_USERNAME" not in str(exc.value)
     monkeypatch.setenv("INITIAL_ADMIN_PASSWORD", secrets.token_hex(20))
     with auth.database() as db:
         db.execute("INSERT INTO app_users VALUES ('first',%s,%s,'user')", (bytes(16), bytes(64)))
