@@ -9,7 +9,7 @@ from functools import lru_cache
 from getpass import getpass
 from pathlib import Path
 from threading import BoundedSemaphore
-from typing import Literal
+from typing import Annotated, Literal
 
 import psycopg
 from dotenv import load_dotenv
@@ -30,6 +30,12 @@ def initialize(url):
             CREATE TABLE IF NOT EXISTS app_users (
                 username text PRIMARY KEY, salt bytea NOT NULL, password_hash bytea NOT NULL,
                 role text NOT NULL CHECK (role IN ('admin','user'))
+            );
+            CREATE TABLE IF NOT EXISTS ai_user_limits (
+                username text PRIMARY KEY REFERENCES app_users ON DELETE CASCADE,
+                minute_limit integer CHECK (minute_limit > 0),
+                daily_limit integer CHECK (daily_limit > 0),
+                monthly_limit integer CHECK (monthly_limit > 0)
             );
             CREATE TABLE IF NOT EXISTS ai_usage (
                 username text PRIMARY KEY REFERENCES app_users ON DELETE CASCADE,
@@ -259,6 +265,35 @@ def create_account(data: NewAccount, request: Request, actor=Depends(admin)):
         """, (data.username, salt, hashed, data.role))
         if not result.rowcount:
             raise HTTPException(409, "用户名已存在")
+    return {"ok": True}
+
+
+Quota = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
+
+
+class UserLimits(Account):
+    minute: Quota | None
+    daily: Quota | None
+    monthly: Quota | None
+
+
+@router.post("/users/limits")
+def set_limits(data: UserLimits, request: Request, actor=Depends(admin)):
+    with administration(request, actor) as db:
+        # Serialize changes with the same account lock used for quota reservations.
+        if not db.execute("SELECT 1 FROM app_users WHERE username=%s FOR UPDATE",
+                          (data.username,)).fetchone():
+            raise HTTPException(404, "账号不存在")
+        if data.minute is None and data.daily is None and data.monthly is None:
+            db.execute("DELETE FROM ai_user_limits WHERE username=%s", (data.username,))
+        else:
+            db.execute("""
+                INSERT INTO ai_user_limits (username, minute_limit, daily_limit, monthly_limit)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (username) DO UPDATE SET
+                    minute_limit=excluded.minute_limit, daily_limit=excluded.daily_limit,
+                    monthly_limit=excluded.monthly_limit
+            """, (data.username, data.minute, data.daily, data.monthly))
     return {"ok": True}
 
 

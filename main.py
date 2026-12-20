@@ -417,8 +417,27 @@ def load_ai_limits(env):
 AI_LIMITS = load_ai_limits(os.environ)
 
 
-def next_usage(previous, now, role):
-    minute_limit, day_limit, month_limit = AI_LIMITS[role]
+LIMIT_PERIODS = ("minute", "daily", "monthly")
+
+
+@protected.get("/api/auth/users/limits", dependencies=[Depends(auth.admin)])
+def users_with_limits():
+    with auth.database() as db:
+        rows = db.execute("""
+            SELECT username, role, minute_limit AS minute, daily_limit AS daily, monthly_limit AS monthly
+            FROM app_users LEFT JOIN ai_user_limits USING (username)
+            ORDER BY role, username
+        """).fetchall()
+    return {"defaults": {role: dict(zip(LIMIT_PERIODS, limits)) for role, limits in AI_LIMITS.items()},
+            "users": rows}
+
+
+def next_usage(previous, now, role, overrides=None):
+    defaults = AI_LIMITS[role]
+    limits = overrides or {}
+    minute_limit, day_limit, month_limit = (
+        limits.get(period) or default for period, default in zip(LIMIT_PERIODS, defaults)
+    )
     today = now.date()
     daily = monthly = 0
     recent = []
@@ -455,7 +474,11 @@ def reserve_ai_call(username):
             raise HTTPException(401, "请重新登录")
         now = db.execute("SELECT clock_timestamp() AT TIME ZONE 'Asia/Tokyo' AS local_time").fetchone()
         previous = db.execute("SELECT * FROM ai_usage WHERE username=%s", (username,)).fetchone()
-        usage = next_usage(previous, now["local_time"], account["role"])
+        overrides = db.execute("""
+            SELECT minute_limit AS minute, daily_limit AS daily, monthly_limit AS monthly
+            FROM ai_user_limits WHERE username=%s
+        """, (username,)).fetchone()
+        usage = next_usage(previous, now["local_time"], account["role"], overrides)
         db.execute("""
             INSERT INTO ai_usage (username, usage_date, daily, monthly, recent)
             VALUES (%s, %s, %s, %s, %s)

@@ -6,7 +6,9 @@ defineEmits(['logout'])
 const rows = ref([]), search = ref(''), busy = ref(false)
 const mode = ref(''), name = ref(''), role = ref('user'), password = ref(''), repeat = ref('')
 const error = ref(''), notice = ref('')
-const titles = { create: '新建用户', password: '重置密码', role: '修改角色', remove: '删除用户' }
+const defaults = ref({}), limits = ref({})
+const periods = { minute: '每分钟', daily: '每日', monthly: '每月' }
+const titles = { limits: '设置额度', create: '新建用户', password: '重置密码', role: '修改角色', remove: '删除用户' }
 const filtered = computed(() => rows.value.filter(item =>
   item.username.toLowerCase().includes(search.value.trim().toLowerCase())))
 const needsPassword = computed(() => ['create','password'].includes(mode.value))
@@ -25,13 +27,20 @@ function edit(action = '', item) {
   mode.value = action
   name.value = item?.username || ''
   role.value = item?.role || 'user'
+  if (action === 'limits') {
+    limits.value = Object.fromEntries(Object.keys(periods).map(key => [key, item[key] ?? '']))
+  }
   if (action === 'role') role.value = role.value === 'admin' ? 'user' : 'admin'
   password.value = repeat.value = error.value = notice.value = ''
 }
 async function load() {
   busy.value = true
   error.value = ''
-  try { rows.value = await api() }
+  try {
+    const data = await api('/limits')
+    defaults.value = data.defaults
+    rows.value = data.users
+  }
   catch (e) { error.value = '读取用户失败，请刷新。' + e.message }
   finally { busy.value = false }
 }
@@ -46,6 +55,16 @@ async function save() {
     return
   }
   const body = { username: name.value }
+  if (mode.value === 'limits') {
+    for (const key of Object.keys(periods)) {
+      const value = limits.value[key]
+      if (value !== '' && (!Number.isInteger(value) || value < 1 || value > 2147483647)) {
+        error.value = periods[key] + '额度应为正整数，或留空使用默认值'
+        return
+      }
+      body[key] = value === '' ? null : value
+    }
+  }
   if (needsPassword.value) body.password = password.value
   if (['create','role'].includes(mode.value)) body.role = role.value
   busy.value = true
@@ -56,10 +75,10 @@ async function save() {
       user.value = null
       return
     }
+    if (mode.value !== 'limits') search.value = ''
     const message = titles[mode.value] + '成功 · ' + name.value
     edit()
     notice.value = message
-    search.value = ''
     await load()
   } catch (e) { error.value = e.message }
   finally { busy.value = false }
@@ -90,8 +109,14 @@ async function save() {
             <div class="identity"><strong>{{ item.username }}</strong>
               <small v-if="item.username === user.username">（我）</small>
               <span :class="{admin:item.role==='admin'}">{{ label(item.role) }}</span>
+              <div class="summary">
+                <small v-for="(title,key) in periods" :key="key" :class="{custom:item[key]!=null}">
+                  {{ title }} {{ item[key] ?? defaults[item.role][key] }} 次
+                </small>
+              </div>
             </div>
             <div>
+              <button class="quota" @click="edit('limits',item)">设置额度</button>
               <button @click="edit('password',item)">重置密码</button>
               <template v-if="item.username !== user.username">
                 <button @click="edit('role',item)">修改角色</button>
@@ -102,7 +127,19 @@ async function save() {
         </ul>
       </template>
       <form v-else @submit.prevent="save">
-        <template v-if="mode==='create'">
+        <template v-if="mode==='limits'">
+          <p>为「{{ name }}」设置 DeepSeek 调用次数。留空沿用{{ label(role) }}默认值，保存后立即生效，已用次数保留。</p>
+          <div class="limits">
+            <label v-for="(title,key) in periods" :key="key">{{ title }}上限（次）
+              <input v-model.number="limits[key]" :name="key" type="number" min="1" max="2147483647" step="1"
+                inputmode="numeric" :disabled="busy" :placeholder="'默认 ' + defaults[role][key]">
+              <small>默认 {{ defaults[role][key] }} 次</small>
+            </label>
+          </div>
+          <small>每分钟按最近 60 秒计算。每日和每月按日本时间零点重置。</small>
+          <button class="restore" type="button" :disabled="busy" @click="limits = { minute:'', daily:'', monthly:'' }">恢复角色默认值</button>
+        </template>
+        <template v-else-if="mode==='create'">
           <label>用户名<input v-model.trim="name" required maxlength="64" autocomplete="off" placeholder="最多 64 个字符，不含空格"></label>
           <label>角色<select v-model="role"><option value="user">普通用户</option><option value="admin">管理员</option></select></label>
         </template>
@@ -116,7 +153,7 @@ async function save() {
         </template>
         <div class="actions">
           <button type="button" :disabled="busy" @click="edit()">取消</button>
-          <button :class="mode==='remove' ? 'remove' : 'primary'" :disabled="busy">{{ busy ? '处理中…' : '确认' + titles[mode] }}</button>
+          <button :class="mode==='remove' ? 'remove' : 'primary'" :disabled="busy">{{ busy ? '处理中…' : mode === 'limits' ? '保存额度' : '确认' + titles[mode] }}</button>
         </div>
       </form>
     </template>
@@ -124,7 +161,7 @@ async function save() {
 </template>
 
 <style scoped>
-.users{width:min(100%,680px);overflow-wrap:anywhere}
+.users{width:min(100%,860px);overflow-wrap:anywhere}
 .bar,li,.actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .return-chat{margin:0}
 h1{margin:24px 0 18px}
@@ -138,7 +175,13 @@ ul{padding:0;margin:20px 0 0}
 li{flex-wrap:wrap;border-top:1px solid #dedbe9;padding:16px 0}
 li:last-child{padding-bottom:0}
 li>div:last-child{display:flex;flex-wrap:wrap;gap:8px}
-.identity{flex:1;min-width:150px}
+.identity{flex:1;min-width:min(100%,270px)}
+.summary{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;color:#68667a}
+.custom{color:#17664d;font-weight:700}
+.quota{background:#dff6df}
+.limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.limits small{display:block;margin-top:6px;font-weight:400;color:#68667a}
+.restore{display:block;margin-top:16px}
 span{display:inline-block;font-size:12px;padding:3px 7px;background:#eee8ff;border-radius:6px;margin-left:8px}
 .admin,[role=status]{color:#17664d;background:#dff6df}
 p{line-height:1.7;padding:10px;border-radius:8px;background:#f4f2fa;margin:12px 0}
@@ -149,6 +192,8 @@ input:focus,select:focus{outline:3px solid #bdaaff}
 label input,select{margin-top:6px}
 .actions{justify-content:flex-end;margin-top:20px}
 @media(max-width:520px){
+  .limits{grid-template-columns:1fr;gap:0}
+  .limits label{margin:10px 0}
   .bar{flex-wrap:wrap}
   input[type=search]{flex-basis:100%}
   li{display:block}

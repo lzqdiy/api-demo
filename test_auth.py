@@ -102,6 +102,7 @@ def test_session_database(monkeypatch):
 
 
 @pytest.mark.parametrize("method,suffix", [
+    ("GET", "/limits"), ("POST", "/limits"),
     ("GET", ""), ("POST", ""), ("POST", "/role"), ("POST", "/password"), ("POST", "/remove")
 ])
 def test_management_permissions(monkeypatch, method, suffix):
@@ -258,3 +259,42 @@ def test_ai_quota_concurrency_and_isolation(bootstrap_db, monkeypatch):
     with auth.database() as db:
         rows = db.execute("SELECT username, daily, monthly FROM ai_usage ORDER BY username").fetchall()
     assert rows == [dict(username="alice", daily=3, monthly=3), dict(username="bob", daily=1, monthly=1)]
+
+
+def test_personal_limits(bootstrap_db, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "AI_LIMITS", main.load_ai_limits({"AI_USER_MINUTE_LIMIT": "7"}))
+    path = "/api/auth/users/limits"
+    with TestClient(app, headers=WRITE, base_url="https://testserver") as client:
+        assert client.post("/api/auth/login", json=dict(
+            username="first", password=os.environ["INITIAL_ADMIN_PASSWORD"])).is_success
+        assert client.post("/api/auth/users", json=dict(
+            username="member", password=secrets.token_hex(16))).is_success
+        def set_limits(**changes):
+            values = dict(username="member", minute=None, daily=None, monthly=None)
+            return client.post(path, json={**values, **changes})
+
+        assert set_limits(username="missing").status_code == 404
+        for invalid in (0, -1, 1.5, True, "3", 2147483648):
+            assert set_limits(minute=invalid).status_code == 422
+        assert set_limits(daily=1).is_success
+        data = client.get(path).json()
+        assert data["defaults"]["user"]["minute"] == 7
+        assert data["users"][-1] == dict(username="member", role="user",
+                                         minute=None, daily=1, monthly=None)
+        main.reserve_ai_call("member")
+        for limits, message in [({"daily": 1}, "今日"), ({"monthly": 1}, "本月"),
+                                ({"minute": 1}, "60 秒")]:
+            assert set_limits(**limits).is_success
+            with pytest.raises(main.HTTPException) as exc:
+                main.reserve_ai_call("member")
+            assert exc.value.status_code == 429 and message in exc.value.detail
+        assert set_limits(minute=2).is_success
+        main.reserve_ai_call("member")
+        assert set_limits().is_success
+        main.reserve_ai_call("member")
+        with auth.database() as db:
+            assert not db.execute("SELECT 1 FROM ai_user_limits").fetchone()
+            assert db.execute("SELECT daily FROM ai_usage").fetchone()["daily"] == 3
+        assert set_limits(username="first", monthly=10).is_success
+        assert client.get(path).json()["users"][0]["monthly"] == 10
