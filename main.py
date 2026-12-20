@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from datetime import datetime, timedelta
+from math import ceil
 
 import os
 import base64
@@ -386,7 +388,84 @@ def chat_image(conversation_id: UUID, turn_no: int):
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def deepseek(messages):
+# Rolling 60 seconds, then calendar day and month in Japan.
+def load_ai_limits(env):
+    def limit(key, default):
+        if key not in env:
+            return default
+        raw = env[key].strip()
+        if raw.isascii() and raw.isdecimal() and len(raw) <= 10:
+            value = int(raw)
+            if 1 <= value <= 2147483647:  # PostgreSQL integer counters
+                return value
+        raise RuntimeError(f"{key} 必须是 1 到 2147483647 之间的整数")
+
+    return {
+        "user": (
+            limit("AI_USER_MINUTE_LIMIT", 5),
+            limit("AI_USER_DAILY_LIMIT", 50),
+            limit("AI_USER_MONTHLY_LIMIT", 1000),
+        ),
+        "admin": (
+            limit("AI_ADMIN_MINUTE_LIMIT", 20),
+            limit("AI_ADMIN_DAILY_LIMIT", 200),
+            limit("AI_ADMIN_MONTHLY_LIMIT", 5000),
+        ),
+    }
+
+
+AI_LIMITS = load_ai_limits(os.environ)
+
+
+def next_usage(previous, now, role):
+    minute_limit, day_limit, month_limit = AI_LIMITS[role]
+    today = now.date()
+    daily = monthly = 0
+    recent = []
+    if previous:
+        day = previous["usage_date"]
+        if day == today:
+            daily = previous["daily"]
+        if (day.year, day.month) == (today.year, today.month):
+            monthly = previous["monthly"]
+        recent = sorted(t for t in previous["recent"] if t > now - timedelta(seconds=60))
+
+    def reject(message, until):
+        seconds = max(1, ceil((until - now).total_seconds()))
+        raise HTTPException(429, message, headers={"Retry-After": str(seconds)})
+
+    midnight = datetime.combine(today, datetime.min.time())
+    if monthly >= month_limit:
+        next_month = (midnight.replace(day=1) + timedelta(days=32)).replace(day=1)
+        reject(f"本月已达 {month_limit} 次调用上限，日本时间下月 1 日零点恢复", next_month)
+    if daily >= day_limit:
+        reject(f"今日已达 {day_limit} 次调用上限，日本时间明日零点恢复", midnight + timedelta(days=1))
+    if len(recent) >= minute_limit:
+        reject(f"最近 60 秒已达 {minute_limit} 次调用上限，请稍后重试",
+               recent[-minute_limit] + timedelta(seconds=60))
+    return today, daily + 1, monthly + 1, recent + [now]
+
+
+def reserve_ai_call(username):
+    # Lock the account even for its first request. Commit before contacting DeepSeek.
+    with auth.database() as db:
+        account = db.execute("SELECT role FROM app_users WHERE username=%s FOR UPDATE",
+                             (username,)).fetchone()
+        if not account:
+            raise HTTPException(401, "请重新登录")
+        now = db.execute("SELECT clock_timestamp() AT TIME ZONE 'Asia/Tokyo' AS local_time").fetchone()
+        previous = db.execute("SELECT * FROM ai_usage WHERE username=%s", (username,)).fetchone()
+        usage = next_usage(previous, now["local_time"], account["role"])
+        db.execute("""
+            INSERT INTO ai_usage (username, usage_date, daily, monthly, recent)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (username) DO UPDATE SET
+                usage_date=excluded.usage_date, daily=excluded.daily,
+                monthly=excluded.monthly, recent=excluded.recent
+        """, (username, *usage))
+
+
+def deepseek(messages, username):
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise HTTPException(503, "请在服务端 .env 中设置 DEEPSEEK_API_KEY 并重启服务")
@@ -400,6 +479,7 @@ def deepseek(messages):
                              "messages": messages, "thinking": {"type": "disabled"},
                              "max_tokens": 4096,
                          }).encode())
+    reserve_ai_call(username)
     try:
         with urlopen(request, timeout=90) as result:
             choice = json.load(result)["choices"][0]
@@ -425,7 +505,7 @@ def clear_chat(conversation_id: UUID):
 
 
 @protected.post("/api/chat")
-def send_chat(data: ChatInput):
+def send_chat(data: ChatInput, user=Depends(auth.current_user)):
     question = data.message.strip()
     image = None
     if data.image is not None:
@@ -458,7 +538,7 @@ def send_chat(data: ChatInput):
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data.image}},
         ]
     messages.append({"role": "user", "content": content})
-    reply = deepseek(messages)
+    reply = deepseek(messages, user["username"])
     number = turns[0]["turn_no"] + 1 if turns else 1
     saved = chat_query("""
         INSERT INTO chat_turns (conversation_id, turn_no, question, reply, image)

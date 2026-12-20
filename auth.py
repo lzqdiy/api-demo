@@ -31,6 +31,13 @@ def initialize(url):
                 username text PRIMARY KEY, salt bytea NOT NULL, password_hash bytea NOT NULL,
                 role text NOT NULL CHECK (role IN ('admin','user'))
             );
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                username text PRIMARY KEY REFERENCES app_users ON DELETE CASCADE,
+                usage_date date NOT NULL,
+                daily integer NOT NULL,
+                monthly integer NOT NULL,
+                recent timestamp[] NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS app_sessions (
                 digest bytea PRIMARY KEY,
                 username text NOT NULL REFERENCES app_users ON DELETE CASCADE,

@@ -233,3 +233,28 @@ def test_admin_startup_invalid_settings(bootstrap_db, monkeypatch):
         auth.initialize_admin()
     with auth.database() as db:
         assert db.execute("SELECT role FROM app_users").fetchall() == [{"role": "user"}]
+
+
+def test_ai_quota_concurrency_and_isolation(bootstrap_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import main
+
+    monkeypatch.setattr(main, "AI_LIMITS", main.load_ai_limits({"AI_USER_MINUTE_LIMIT": "3"}))
+    with auth.database() as db:
+        for name in ("alice", "bob"):
+            db.execute("INSERT INTO app_users VALUES (%s,%s,%s,'user')", (name, bytes(16), bytes(64)))
+
+    def attempt(_):
+        try:
+            main.reserve_ai_call("alice")
+            return 200
+        except main.HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(pool.map(attempt, range(10)))
+    assert responses.count(200) == 3 and responses.count(429) == 7
+    main.reserve_ai_call("bob")
+    with auth.database() as db:
+        rows = db.execute("SELECT username, daily, monthly FROM ai_usage ORDER BY username").fetchall()
+    assert rows == [dict(username="alice", daily=3, monthly=3), dict(username="bob", daily=1, monthly=1)]
